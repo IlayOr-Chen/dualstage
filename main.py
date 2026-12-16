@@ -6,11 +6,12 @@ import math
 import sys
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QTimer, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QLinearGradient, QPainter, QRadialGradient
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from capture_engine import CaptureWorker, CropMargins, SourceInfo
+from capture_engine import CaptureWorker, SourceInfo
+from control_bar import ConfigStore, CropPopover, DeviceProfile, FloatingControlBar
 from device_frames import LaptopFrameWidget, PhoneFrameWidget
 from source_picker import SourcePickerDialog
 from theme import Palette, build_app_stylesheet, make_font, resolve_ui_font_family
@@ -50,7 +51,7 @@ class LiveStatusBadge(QWidget):
         self.update()
 
     def _tick(self) -> None:
-        self._phase = (self._phase + 0.14) % (math.tau)
+        self._phase = (self._phase + 0.14) % math.tau
         self.update()
 
     def paintEvent(self, event) -> None:
@@ -91,14 +92,18 @@ class DualStageWindow(QWidget):
         self.resize(1480, 880)
         self.setMouseTracking(True)
 
+        self._config_store = ConfigStore()
+        self._profiles: dict[str, DeviceProfile] = self._config_store.load()
         self._workers: dict[str, Optional[CaptureWorker]] = {"laptop": None, "phone": None}
-        self._crops: dict[str, CropMargins] = {
-            "laptop": CropMargins(top=0, bottom=0, left=0, right=0),
-            "phone": CropMargins(top=0, bottom=0, left=0, right=0),
-        }
         self._paused: bool = False
 
         self._build_ui()
+        self._build_overlays()
+        self._apply_saved_profiles()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -126,8 +131,8 @@ class DualStageWindow(QWidget):
         stage_row.setContentsMargins(4, 2, 4, 4)
         stage_row.setSpacing(22)
 
-        self.laptop_frame = LaptopFrameWidget("Desktop", self)
-        self.phone_frame = PhoneFrameWidget("Mobile", self)
+        self.laptop_frame = LaptopFrameWidget(self._profiles["laptop"].label, self)
+        self.phone_frame = PhoneFrameWidget(self._profiles["phone"].label, self)
 
         stage_row.addWidget(self.laptop_frame, 74)
         stage_row.addWidget(self.phone_frame, 24)
@@ -135,6 +140,53 @@ class DualStageWindow(QWidget):
 
         self.laptop_frame.pick_source_requested.connect(lambda: self.open_source_picker("laptop"))
         self.phone_frame.pick_source_requested.connect(lambda: self.open_source_picker("phone"))
+        self.laptop_frame.title_changed.connect(lambda text: self._on_title_changed("laptop", text))
+        self.phone_frame.title_changed.connect(lambda text: self._on_title_changed("phone", text))
+
+    def _build_overlays(self) -> None:
+        self._control_bar = FloatingControlBar(self)
+        self._crop_popover = CropPopover(self._profiles, self)
+
+        self._control_bar.pick_laptop_requested.connect(lambda: self.open_source_picker("laptop"))
+        self._control_bar.pick_phone_requested.connect(lambda: self.open_source_picker("phone"))
+        self._control_bar.toggle_clean_mode_requested.connect(self._toggle_laptop_clean_mode)
+        self._control_bar.toggle_crop_popover_requested.connect(self._toggle_crop_popover)
+        self._control_bar.toggle_pause_requested.connect(self.toggle_pause)
+        self._control_bar.swap_sources_requested.connect(self.swap_sources)
+        self._control_bar.clear_all_requested.connect(self.clear_all_sources)
+        self._control_bar.toggle_fullscreen_requested.connect(self.toggle_fullscreen)
+
+        self._crop_popover.profile_changed.connect(self._on_profile_changed)
+        self._crop_popover.pick_source_requested.connect(self._pick_from_popover)
+        self._crop_popover.clear_source_requested.connect(self._clear_from_popover)
+
+        self._control_bar.raise_()
+        self._crop_popover.raise_()
+        self.reposition_overlays()
+
+    def _apply_saved_profiles(self) -> None:
+        for slot in ("laptop", "phone"):
+            profile = self._profiles[slot]
+            frame = self._frame_for_slot(slot)
+            frame.set_title(profile.label)
+            frame.set_fit_mode(profile.fit_mode)
+        self._control_bar.set_clean_mode_active(self._profiles["laptop"].clean_mode)
+
+    def reposition_overlays(self) -> None:
+        """Anchor the floating glass dock at bottom center and the crop popover right above it."""
+        self._control_bar.adjustSize()
+        bar_w = self._control_bar.width()
+        bar_h = self._control_bar.height()
+        bar_x = (self.width() - bar_w) // 2
+        bar_y = self.height() - bar_h - 20
+        self._control_bar.move(bar_x, bar_y)
+
+        self._crop_popover.adjustSize()
+        pop_w = self._crop_popover.width()
+        pop_h = self._crop_popover.height()
+        pop_x = max(16, min(self.width() - pop_w - 16, (self.width() - pop_w) // 2))
+        pop_y = max(16, bar_y - pop_h - 12)
+        self._crop_popover.move(pop_x, pop_y)
 
     # -- Stream Management ------------------------------------------------
     def start_stream(self, slot: str, source: SourceInfo) -> None:
@@ -143,7 +195,8 @@ class DualStageWindow(QWidget):
         frame_widget.set_source(source)
         frame_widget.set_paused(self._paused)
 
-        worker = CaptureWorker(source=source, crop=self._crops[slot], target_fps=45, parent=self)
+        crop = self._profiles[slot].effective_crop()
+        worker = CaptureWorker(source=source, crop=crop, target_fps=45, parent=self)
         worker.set_paused(self._paused)
         worker.frame_ready.connect(frame_widget.set_frame)
         worker.source_lost.connect(lambda reason, s=slot: self._on_source_lost(s, reason))
@@ -171,6 +224,7 @@ class DualStageWindow(QWidget):
 
     def open_source_picker(self, slot: str) -> None:
         """Open the Zoom-style visual source picker modal for the given device slot."""
+        self._close_crop_popover()
         frame = self._frame_for_slot(slot)
         active_id = frame.source.source_id if frame.source is not None else None
         dialog = SourcePickerDialog(
@@ -181,20 +235,119 @@ class DualStageWindow(QWidget):
         if dialog.exec() == SourcePickerDialog.DialogCode.Accepted and dialog.selected_source is not None:
             self.start_stream(slot, dialog.selected_source)
 
-    # -- Fullscreen & Studio Backdrop ------------------------------------
+    # -- Control Bar & Crop Actions ---------------------------------------
+    def _on_title_changed(self, slot: str, new_title: str) -> None:
+        self._profiles[slot].label = new_title
+        self._crop_popover.sync_profiles(self._profiles)
+        self._config_store.save(self._profiles)
+
+    def _on_profile_changed(self, slot: str, profile: DeviceProfile) -> None:
+        self._profiles[slot] = profile
+        self._frame_for_slot(slot).set_fit_mode(profile.fit_mode)
+        worker = self._workers.get(slot)
+        if worker is not None:
+            worker.set_crop(profile.effective_crop())
+        if slot == "laptop":
+            self._control_bar.set_clean_mode_active(profile.clean_mode)
+        self._config_store.save(self._profiles)
+
+    def _toggle_laptop_clean_mode(self) -> None:
+        profile = self._profiles["laptop"]
+        profile.clean_mode = not profile.clean_mode
+        self._crop_popover.sync_profiles(self._profiles)
+        self._on_profile_changed("laptop", profile)
+
+    def _toggle_crop_popover(self) -> None:
+        if self._crop_popover.isVisible():
+            self._close_crop_popover()
+        else:
+            self._crop_popover.sync_profiles(self._profiles)
+            self.reposition_overlays()
+            self._crop_popover.show()
+            self._crop_popover.raise_()
+            self._control_bar.set_crop_popover_open(True)
+
+    def _close_crop_popover(self) -> None:
+        if self._crop_popover.isVisible():
+            self._crop_popover.hide()
+            self._control_bar.set_crop_popover_open(False)
+
+    def _pick_from_popover(self, slot: str) -> None:
+        self._close_crop_popover()
+        self.open_source_picker(slot)
+
+    def _clear_from_popover(self, slot: str) -> None:
+        self.stop_stream(slot)
+
+    def toggle_pause(self) -> None:
+        self._paused = not self._paused
+        self._live_badge.set_paused(self._paused)
+        self._control_bar.set_paused(self._paused)
+        for slot, worker in self._workers.items():
+            self._frame_for_slot(slot).set_paused(self._paused)
+            if worker is not None:
+                worker.set_paused(self._paused)
+        self.reposition_overlays()
+
+    def swap_sources(self) -> None:
+        src_laptop = self.laptop_frame.source
+        src_phone = self.phone_frame.source
+        if src_laptop is None and src_phone is None:
+            return
+        self.stop_stream("laptop")
+        self.stop_stream("phone")
+        if src_phone is not None:
+            self.start_stream("laptop", src_phone)
+        if src_laptop is not None:
+            self.start_stream("phone", src_laptop)
+
+    def clear_all_sources(self) -> None:
+        self.stop_stream("laptop")
+        self.stop_stream("phone")
+        if self._paused:
+            self.toggle_pause()
+
+    # -- Fullscreen, Events & Studio Backdrop -----------------------------
     def toggle_fullscreen(self) -> None:
         if self.isFullScreen():
             self.showNormal()
+            self._control_bar.set_fullscreen(False)
         else:
             self.showFullScreen()
+            self._control_bar.set_fullscreen(True)
+        self.reposition_overlays()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.MouseMove and self.isActiveWindow():
+            self._control_bar.notify_activity()
+        elif event.type() == QEvent.Type.MouseButtonPress and self._crop_popover.isVisible():
+            if isinstance(watched, QWidget):
+                in_popover = watched is self._crop_popover or self._crop_popover.isAncestorOf(watched)
+                in_bar = watched is self._control_bar or self._control_bar.isAncestorOf(watched)
+                if not in_popover and not in_bar and (watched is self or self.isAncestorOf(watched)):
+                    self._close_crop_popover()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.reposition_overlays()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_F11:
             self.toggle_fullscreen()
             event.accept()
             return
-        if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
-            self.showNormal()
+        if event.key() == Qt.Key.Key_Escape:
+            if self._crop_popover.isVisible():
+                self._close_crop_popover()
+                event.accept()
+                return
+            if self.isFullScreen():
+                self.toggle_fullscreen()
+                event.accept()
+                return
+        if event.key() == Qt.Key.Key_Space and not isinstance(self.focusWidget(), QLineEdit):
+            self.toggle_pause()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -225,6 +378,10 @@ class DualStageWindow(QWidget):
         painter.fillRect(self.rect(), phone_glow)
 
     def closeEvent(self, event) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        self._config_store.save(self._profiles)
         self.stop_stream("laptop")
         self.stop_stream("phone")
         super().closeEvent(event)
