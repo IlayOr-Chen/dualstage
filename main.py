@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QW
 
 from capture_engine import CaptureWorker, CropMargins, SourceInfo
 from device_frames import LaptopFrameWidget, PhoneFrameWidget
+from source_picker import SourcePickerDialog
 from theme import Palette, build_app_stylesheet, make_font, resolve_ui_font_family
 
 
@@ -169,8 +170,16 @@ class DualStageWindow(QWidget):
         return self.laptop_frame if slot == "laptop" else self.phone_frame
 
     def open_source_picker(self, slot: str) -> None:
-        """Hook connected to the Zoom-style source picker modal."""
-        _ = slot  # Wired in feat/source-picker
+        """Open the Zoom-style visual source picker modal for the given device slot."""
+        frame = self._frame_for_slot(slot)
+        active_id = frame.source.source_id if frame.source is not None else None
+        dialog = SourcePickerDialog(
+            target_label=frame.title,
+            active_source_id=active_id,
+            parent=self,
+        )
+        if dialog.exec() == SourcePickerDialog.DialogCode.Accepted and dialog.selected_source is not None:
+            self.start_stream(slot, dialog.selected_source)
 
     # -- Fullscreen & Studio Backdrop ------------------------------------
     def toggle_fullscreen(self) -> None:
