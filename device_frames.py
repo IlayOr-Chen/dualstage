@@ -445,8 +445,8 @@ class _DeviceDisplayCanvas(QWidget):
 
         # Sleek "Share Screen or Window" pill button
         btn_text = "Share Screen or Window" if not compact else "Share Window"
-        btn_w = min(screen_rect.width() - 36, 232 if not compact else 168)
-        btn_h = 40 if not compact else 36
+        btn_w = min(screen_rect.width() - 32, 256 if not compact else 184)
+        btn_h = 42 if not compact else 36
         btn_rect = QRectF(cx - btn_w / 2, cy - 4, btn_w, btn_h)
 
         btn_path = QPainterPath()
