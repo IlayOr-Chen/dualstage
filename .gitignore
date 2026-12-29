@@ -2,23 +2,32 @@
 .venv/
 venv/
 env/
+ENV/
 
-# Python bytecode & caches
+# Python bytecode, caches & type-checker caches
 __pycache__/
 *.py[cod]
 *$py.class
-*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
 
-# Local user configuration (labels, crop presets)
-config.json
-
-# Packaging / build artifacts
+# Packaging & distribution artifacts
 build/
 dist/
 *.egg-info/
+*.egg
+*.spec
 
-# Editor / OS clutter
+# Local user runtime configuration & logs
+config.json
+*.log
+
+# IDE & OS metadata
 .vscode/
 .idea/
+*.swp
+*.swo
 .DS_Store
 Thumbs.db
+desktop.ini
