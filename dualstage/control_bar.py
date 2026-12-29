@@ -26,7 +26,7 @@ from .theme import Palette, apply_soft_shadow, make_font
 
 @dataclass
 class DeviceProfile:
-    """Persisted display & crop preferences for a single device slot."""
+    """Persisted display label, aspect scaling, and crop preferences for a device slot."""
 
     label: str
     clean_mode: bool
@@ -37,6 +37,11 @@ class DeviceProfile:
     fit_mode: str = "cover"  # "cover" or "contain"
 
     def effective_crop(self) -> CropMargins:
+        """Compute active crop margins based on whether Clean Mode is enabled.
+
+        Returns:
+            Zeroed ``CropMargins`` when Clean Mode is off, otherwise the configured margins.
+        """
         if not self.clean_mode:
             return CropMargins(0, 0, 0, 0)
         return CropMargins(
@@ -48,7 +53,17 @@ class DeviceProfile:
 
 
 def default_device_profile(slot: str) -> DeviceProfile:
-    """Return studio defaults: Laptop trims browser tabs (~85px) + taskbar (~48px)."""
+    """Build default studio preferences for a device slot.
+
+    The laptop slot defaults to Clean Mode enabled, trimming typical browser
+    tab chrome (85 px top) and the Windows taskbar (48 px bottom).
+
+    Args:
+        slot: Device slot identifier (``"laptop"`` or ``"phone"``).
+
+    Returns:
+        Default ``DeviceProfile`` for the requested slot.
+    """
     if slot == "laptop":
         return DeviceProfile(
             label="Desktop",
@@ -71,12 +86,22 @@ def default_device_profile(slot: str) -> DeviceProfile:
 
 
 class ConfigStore:
-    """Simple JSON persistence for custom labels, Clean Mode presets, and fit modes."""
+    """JSON persistence layer for custom device labels, Clean Mode presets, and fit modes."""
 
     def __init__(self, path: Optional[Path] = None) -> None:
+        """Initialize the configuration store.
+
+        Args:
+            path: Optional explicit path to ``config.json``; defaults to the repository root.
+        """
         self.path = path or (Path(__file__).resolve().parent.parent / "config.json")
 
     def load(self) -> dict[str, DeviceProfile]:
+        """Load saved profiles from disk, safely sanitizing invalid or missing fields.
+
+        Returns:
+            Dictionary mapping ``"laptop"`` and ``"phone"`` to ``DeviceProfile`` instances.
+        """
         profiles = {
             "laptop": default_device_profile("laptop"),
             "phone": default_device_profile("phone"),
@@ -95,6 +120,7 @@ class ConfigStore:
                 fit = entry.get("fit_mode", default.fit_mode)
                 if fit not in ("cover", "contain"):
                     fit = default.fit_mode
+                # Clamp persisted crop values to slider bounds [0, 300]
                 profiles[slot] = DeviceProfile(
                     label=str(entry.get("label", default.label)).strip() or default.label,
                     clean_mode=bool(entry.get("clean_mode", default.clean_mode)),
@@ -109,6 +135,11 @@ class ConfigStore:
         return profiles
 
     def save(self, profiles: dict[str, DeviceProfile]) -> None:
+        """Persist device profiles to disk as formatted JSON.
+
+        Args:
+            profiles: Mapping of slot names (``"laptop"``, ``"phone"``) to ``DeviceProfile``.
+        """
         try:
             payload = {slot: asdict(profile) for slot, profile in profiles.items()}
             self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -124,6 +155,19 @@ def _make_pill_button(
     danger: bool = False,
     parent: Optional[QWidget] = None,
 ) -> QPushButton:
+    """Create a styled pill-shaped button used in the floating control bar and popover.
+
+    Args:
+        text: Visible button text (escape ``&`` as ``&&`` for literal ampersands).
+        tooltip: Optional hover tooltip text.
+        checkable: Whether the button behaves as a toggle.
+        accent: Apply primary indigo/cyan highlight styling.
+        danger: Apply destructive rose-red hover styling.
+        parent: Optional parent widget.
+
+    Returns:
+        Configured ``QPushButton`` instance.
+    """
     btn = QPushButton(text, parent)
     btn.setCheckable(checkable)
     btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -193,17 +237,23 @@ def _make_pill_button(
 
 
 class CropPopover(QFrame):
-    """Sleek dark glass popover for Clean Mode, Fill/Fit aspect, and pixel crop sliders."""
+    """Floating glass popover for Clean Mode, Fill/Fit scaling, and pixel crop sliders."""
 
-    profile_changed = Signal(str, object)  # slot, DeviceProfile
-    pick_source_requested = Signal(str)    # slot
-    clear_source_requested = Signal(str)   # slot
+    profile_changed = Signal(str, object)  # (slot, DeviceProfile)
+    pick_source_requested = Signal(str)    # (slot,)
+    clear_source_requested = Signal(str)   # (slot,)
 
     def __init__(self, profiles: dict[str, DeviceProfile], parent: Optional[QWidget] = None) -> None:
+        """Build the per-device Display & Smart Crop popover panel.
+
+        Args:
+            profiles: Mutable dict of ``DeviceProfile`` objects keyed by ``"laptop"`` and ``"phone"``.
+            parent: Parent overlay container (typically ``DualStageWindow``).
+        """
         super().__init__(parent)
         self._profiles = profiles
         self._active_slot = "laptop"
-        self._updating_ui = False
+        self._updating_ui = False  # Guards against recursive signal emissions during programmatic UI sync
 
         self.setObjectName("cropPopover")
         self.setFixedWidth(416)
@@ -222,7 +272,7 @@ class CropPopover(QFrame):
         root.setContentsMargins(16, 14, 16, 14)
         root.setSpacing(12)
 
-        # Header + Device Selector tabs
+        # Header + device slot tabs
         header = QHBoxLayout()
         header.setSpacing(8)
         title = QLabel("Display & Smart Crop", self)
@@ -262,7 +312,7 @@ class CropPopover(QFrame):
         clean_row.addWidget(self._clean_toggle)
         root.addLayout(clean_row)
 
-        # Fill / Fit Aspect Mode row
+        # Fill / Fit aspect mode row
         fit_row = QHBoxLayout()
         fit_row.setSpacing(8)
         fit_lbl = QLabel("Aspect Mode", self)
@@ -280,7 +330,7 @@ class CropPopover(QFrame):
         fit_row.addWidget(self._btn_contain)
         root.addLayout(fit_row)
 
-        # Collapsible Fine-Tune Crop Sliders
+        # Collapsible per-edge pixel crop sliders
         self._sliders_toggle = QPushButton("Fine-Tune Crop (px)  ▸", self)
         self._sliders_toggle.setCheckable(True)
         self._sliders_toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -342,7 +392,7 @@ class CropPopover(QFrame):
         self._sliders_box.hide()
         root.addWidget(self._sliders_box)
 
-        # Divider + Device Action Footer
+        # Divider + device action footer
         sep = QFrame(self)
         sep.setFixedHeight(1)
         sep.setStyleSheet("background: rgba(148, 163, 184, 0.14); border: none;")
@@ -373,14 +423,25 @@ class CropPopover(QFrame):
         self.hide()
 
     def sync_profiles(self, profiles: dict[str, DeviceProfile]) -> None:
+        """Replace the local profile reference and refresh all controls from current state.
+
+        Args:
+            profiles: Updated mapping of ``"laptop"`` and ``"phone"`` profiles.
+        """
         self._profiles = profiles
         self._refresh_fields()
 
     def select_slot(self, slot: str) -> None:
+        """Switch the active popover tab to edit the specified device slot.
+
+        Args:
+            slot: Slot identifier (``"laptop"`` or ``"phone"``).
+        """
         self._active_slot = slot
         self._refresh_fields()
 
     def _refresh_fields(self) -> None:
+        """Synchronize tab labels, toggles, aspect buttons, and sliders to the active profile."""
         self._updating_ui = True
         try:
             profile = self._profiles[self._active_slot]
@@ -414,14 +475,24 @@ class CropPopover(QFrame):
         self.adjustSize()
 
     def _on_sliders_expanded(self, expanded: bool) -> None:
+        """Show or hide fine-tune crop sliders and re-anchor the popover above the dock.
+
+        Args:
+            expanded: ``True`` to reveal the slider section, ``False`` to collapse it.
+        """
         self._sliders_toggle.setText("Fine-Tune Crop (px)  ▾" if expanded else "Fine-Tune Crop (px)  ▸")
         self._sliders_box.setVisible(expanded)
         self.adjustSize()
-        # Ask parent to re-anchor popover upward cleanly
+        # Re-anchor upward so expanding the popover does not overlap the bottom control bar
         if self.parentWidget() is not None and hasattr(self.parentWidget(), "reposition_overlays"):
             self.parentWidget().reposition_overlays()
 
     def _on_clean_toggled(self, checked: bool) -> None:
+        """Handle Clean Mode toggle changes and emit ``profile_changed``.
+
+        Args:
+            checked: New Clean Mode enabled state.
+        """
         if self._updating_ui:
             return
         profile = self._profiles[self._active_slot]
@@ -430,6 +501,11 @@ class CropPopover(QFrame):
         self.profile_changed.emit(self._active_slot, profile)
 
     def _on_fit_changed(self, mode: str) -> None:
+        """Handle Fill/Fit aspect mode selection and emit ``profile_changed``.
+
+        Args:
+            mode: Either ``"cover"`` (Fill) or ``"contain"`` (Fit).
+        """
         if self._updating_ui:
             return
         profile = self._profiles[self._active_slot]
@@ -439,11 +515,18 @@ class CropPopover(QFrame):
         self.profile_changed.emit(self._active_slot, profile)
 
     def _on_slider_changed(self, key: str, value: int) -> None:
+        """Update a single edge crop margin live and auto-enable Clean Mode if non-zero.
+
+        Args:
+            key: Edge name (``"top"``, ``"bottom"``, ``"left"``, or ``"right"``).
+            value: Crop margin in pixels (0–300).
+        """
         self._value_labels[key].setText(f"{value} px")
         if self._updating_ui:
             return
         profile = self._profiles[self._active_slot]
         setattr(profile, f"crop_{key}", value)
+        # Moving any crop slider > 0 implicitly turns Clean Mode on so changes appear immediately
         if not profile.clean_mode and value > 0:
             profile.clean_mode = True
             self._updating_ui = True
@@ -453,6 +536,7 @@ class CropPopover(QFrame):
         self.profile_changed.emit(self._active_slot, profile)
 
     def _on_reset_preset(self) -> None:
+        """Restore default Clean Mode, crop margins, and fit mode for the active device slot."""
         default = default_device_profile(self._active_slot)
         current = self._profiles[self._active_slot]
         current.clean_mode = default.clean_mode
@@ -466,7 +550,7 @@ class CropPopover(QFrame):
 
 
 class FloatingControlBar(QFrame):
-    """Auto-hiding glassmorphic floating pill dock at the bottom center of the stage."""
+    """Auto-hiding translucent pill dock anchored at the bottom center of the stage."""
 
     pick_laptop_requested = Signal()
     pick_phone_requested = Signal()
@@ -478,6 +562,11 @@ class FloatingControlBar(QFrame):
     toggle_fullscreen_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
+        """Build the floating control bar and configure its 2.5 s inactivity auto-hide animation.
+
+        Args:
+            parent: Parent widget (typically ``DualStageWindow``).
+        """
         super().__init__(parent)
         self._is_hovered = False
         self._pinned_open = False
@@ -495,7 +584,7 @@ class FloatingControlBar(QFrame):
             """
         )
 
-        # Opacity animation for smooth 2.5s auto-hide fade out / wake fade in
+        # Opacity animation driving smooth fade-out after 2.5 s idle and fade-in on pointer activity
         self._opacity_effect = QGraphicsOpacityEffect(self)
         self._opacity_effect.setOpacity(1.0)
         self.setGraphicsEffect(self._opacity_effect)
@@ -552,6 +641,11 @@ class FloatingControlBar(QFrame):
         self._idle_timer.start()
 
     def _make_divider(self) -> QFrame:
+        """Create a thin vertical separator between logical button groups.
+
+        Returns:
+            A 1×20 px styled ``QFrame``.
+        """
         div = QFrame(self)
         div.setFixedSize(1, 20)
         div.setStyleSheet("background: rgba(148, 163, 184, 0.20); border: none;")
@@ -559,9 +653,19 @@ class FloatingControlBar(QFrame):
 
     # -- State Synchronization --------------------------------------------
     def set_clean_mode_active(self, active: bool) -> None:
+        """Sync the Clean Mode toggle button checked state.
+
+        Args:
+            active: Whether Clean Mode is active on the Desktop slot.
+        """
         self._btn_clean.setChecked(active)
 
     def set_crop_popover_open(self, opened: bool) -> None:
+        """Pin the control bar visible while the Crop & Fit popover is open.
+
+        Args:
+            opened: ``True`` when the popover is shown, ``False`` when closed.
+        """
         self._pinned_open = opened
         self._btn_crop.setChecked(opened)
         if opened:
@@ -571,17 +675,27 @@ class FloatingControlBar(QFrame):
             self._idle_timer.start()
 
     def set_paused(self, paused: bool) -> None:
+        """Update the Pause/Resume button label and checked state.
+
+        Args:
+            paused: ``True`` if streams are paused, ``False`` if live.
+        """
         self._btn_pause.setChecked(paused)
         self._btn_pause.setText("Resume" if paused else "Pause")
         self.adjustSize()
 
     def set_fullscreen(self, is_fullscreen: bool) -> None:
+        """Update the Fullscreen button label to match current window state.
+
+        Args:
+            is_fullscreen: ``True`` when the window is in borderless fullscreen.
+        """
         self._btn_fullscreen.setText("Exit Fullscreen" if is_fullscreen else "Fullscreen")
         self.adjustSize()
 
     # -- Auto-Hide Activity Logic -----------------------------------------
     def notify_activity(self) -> None:
-        """Wake the floating bar smoothly and restart the 2.5s inactivity timer."""
+        """Fade the control bar back in on pointer activity and reset the 2.5 s idle timer."""
         if not self._visible_target or not self.isVisible():
             self._visible_target = True
             self.show()
@@ -593,6 +707,7 @@ class FloatingControlBar(QFrame):
             self._idle_timer.start()
 
     def _try_auto_hide(self) -> None:
+        """Fade the bar out when idle unless hovered or pinned open by the crop popover."""
         if self._is_hovered or self._pinned_open:
             return
         self._visible_target = False
@@ -602,16 +717,27 @@ class FloatingControlBar(QFrame):
         self._fade_anim.start()
 
     def _on_fade_finished(self) -> None:
+        """Hide the widget once faded to zero opacity so it stops intercepting mouse clicks."""
         if not self._visible_target and self._opacity_effect.opacity() <= 0.02:
             self.hide()
 
     def enterEvent(self, event) -> None:
+        """Keep the dock visible while the pointer hovers over it.
+
+        Args:
+            event: Qt enter event.
+        """
         self._is_hovered = True
         self._idle_timer.stop()
         self.notify_activity()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        """Resume the auto-hide countdown once the pointer leaves the dock.
+
+        Args:
+            event: Qt leave event.
+        """
         self._is_hovered = False
         if not self._pinned_open:
             self._idle_timer.start()
