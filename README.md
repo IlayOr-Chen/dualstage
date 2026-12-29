@@ -1,122 +1,103 @@
 # DualStage
 
-A sleek, lightweight Windows desktop application built with **PySide6** that showcases a live **Laptop** screen alongside a **Smartphone** screen side-by-side inside realistic dark-titanium device frames.
+## Overview
 
-Designed with a distraction-free **"Dark Obsidian Studio"** aesthetic for live demos, classroom presentations, product walkthroughs, and screen recordings — zero browser toolbars, zero "Stop sharing" banners, and zero Windows taskbar clutter.
+DualStage is a Windows desktop application built with PySide6 that displays a live desktop screen or window alongside a live mobile screen (such as a `scrcpy` window) inside frameless laptop and smartphone device viewports. It captures monitors and individual windows at up to 45 FPS on background worker threads, supports live edge cropping to hide browser chrome and the Windows taskbar, and runs in borderless fullscreen for live technical demos and recordings.
 
----
+## Technical Architecture
 
-## Key Features
-
-- **Dark Obsidian Studio Stage** — Deep dark-slate studio backdrop (`#070B14` → `#0F172A`) with subtle radial ambient glow (indigo/cyan behind the Ultrabook, soft teal behind the Smartphone) and realistic ultra-thin anodized bezels.
-- **Maximized Screen Real Estate (~74% / ~24% Split)** — Generous Ultrabook display (with webcam dot and slim bottom lip, no bulky keyboard base) paired with a flagship Smartphone frame (with Dynamic Island), occupying ~85–90% of viewport height.
-- **Zoom-Style Visual Source Picker** — Click inside any empty screen or click **Change Source** to browse live snapshot thumbnail cards of all connected **Screens / Monitors** and **Open Windows** (Chrome, `scrcpy`, VS Code, etc.) with instant search and single-click sharing.
-- **Smart Crop / Clean Mode** — One-click **Clean Mode** automatically trims top browser tabs/title bars (`85 px`) and the Windows taskbar (`48 px`) on the Desktop display, plus collapsible `Top / Bottom / Left / Right` fine-tuning sliders and **Fill (Cover)** / **Fit (Contain)** aspect modes.
-- **Smooth Multi-Threaded Windows Capture** — Dedicated `QThread` capture workers keep the UI responsive at ~45 FPS using `mss` for monitors and Win32 `PrintWindow` (`PW_RENDERFULLCONTENT`) with clean fallbacks for hardware-accelerated apps like Chrome and `scrcpy`.
-- **Auto-Hiding Glass Control Bar & Borderless Fullscreen** — Floating translucent pill dock fades out after 2.5 seconds of mouse inactivity and wakes smoothly on movement; toggle distraction-free borderless fullscreen with `F11`.
-- **Inline Editable Labels & Local Config** — Double-click **Desktop** or **Mobile** to rename them inline; custom labels, crop presets, and fit modes persist automatically in a local `config.json`.
-
----
-
-## Architecture & Live Data Flow
+The application separates Win32/DWM screen capture from Qt GUI painting using dedicated `QThread` workers that emit `QImage` frames across Qt queued signals.
 
 ```mermaid
 flowchart LR
-    User(["Presenter"]) -->|Click screen or Change Source| Picker["SourcePickerDialog\n(source_picker.py)"]
-    Picker -->|Async snapshots| ThumbWorker["ThumbnailLoaderWorker\n(QThread)"]
-    ThumbWorker -->|Monitors: mss\nWindows: PrintWindow| WinAPI["Windows Display &\nDWM / GDI APIs"]
-    Picker -->|Single-click selection| Stage["DualStageWindow\n(main.py)"]
+    Picker["SourcePickerDialog (source_picker.py)"] -->|Spawn on open| ThumbWorker["ThumbnailLoaderWorker (QThread)"]
+    ThumbWorker -->|Monitor/Window snapshots| WinAPI["Win32 / DWM / mss"]
+    Picker -->|Selected SourceInfo| App["DualStageWindow (app.py)"]
 
-    Stage -->|Spawn per-slot thread| CapWorker["CaptureWorker\n(capture_engine.py)"]
-    WinAPI -->|BGRA frames ~45 FPS| CapWorker
-    CapWorker -->|Apply live CropMargins\n& RGB32 QImage| Frames["LaptopFrameWidget &\nPhoneFrameWidget\n(device_frames.py)"]
+    App -->|Per-slot worker| CapWorker["CaptureWorker (QThread)"]
+    WinAPI -->|BGRA buffers ~45 FPS| CapWorker
+    CapWorker -->|CropMargins slice + Format_RGB32| Frames["LaptopFrameWidget & PhoneFrameWidget (device_frames.py)"]
 
-    Controls["FloatingControlBar &\nCropPopover\n(control_bar.py)"] -->|Clean Mode, Sliders,\nFit Mode, Pause, Swap| Stage
-    Controls <-->|Persist labels & presets| Config[("config.json")]
+    Controls["FloatingControlBar & CropPopover (control_bar.py)"] -->|Crop, Fit Mode, Pause, Swap| App
+    Controls <-->|Load/Save JSON| Config[("config.json")]
 ```
 
----
+### Module Layout
 
-## Installation & Virtual Environment Setup (Windows)
+| Path | Responsibility |
+| --- | --- |
+| `main.py` | Thin entry point (`python main.py`) |
+| `dualstage/__main__.py` | Module entry point (`python -m dualstage`) |
+| `dualstage/app.py` | Main window (`DualStageWindow`), stream lifecycle, global event filter, keyboard shortcuts, and studio backdrop rendering |
+| `dualstage/capture_engine.py` | Monitor/window enumeration, Win32 `PrintWindow` + `mss` capture pipeline, DWM border trimming, NumPy cropping, and `QThread` workers |
+| `dualstage/device_frames.py` | Custom-painted laptop and smartphone widgets, `QPainterPath` rounded viewport clipping, cover/contain scaling, and inline-editable labels |
+| `dualstage/source_picker.py` | Frameless source picker dialog with asynchronous thumbnail loading and live text filtering |
+| `dualstage/control_bar.py` | Auto-hiding bottom control bar (`QPropertyAnimation`), per-device crop/aspect popover, and `ConfigStore` JSON persistence |
+| `dualstage/theme.py` | Color tokens, cached system font resolution, drop shadow helpers, and global QSS stylesheet |
 
-### Prerequisites
-- **Windows 10 / 11** (64-bit)
-- **Python 3.10+** installed and available on `PATH`
+## Key Features / Challenges Solved
 
-### 1. Clone the repository
+- **Hardware-accelerated window capture with multi-stage fallback**: Captures GPU-composited windows (Chrome, Edge, VS Code, Electron, `scrcpy`) via Win32 `PrintWindow` with `PW_RENDERFULLCONTENT`, falling back through legacy `PrintWindow`, GDI `BitBlt`, and `mss` screen-region capture whenever a strided pixel check (`arr[::16, ::16, :3]`) detects a blank frame.
+- **DWM shadow border trimming and window filtering**: Queries `DwmGetWindowAttribute` (`DWMWA_EXTENDED_FRAME_BOUNDS` and `DWMWA_CLOAKED`) to strip invisible Windows 10/11 drop-shadow margins from captured bitmaps and exclude shell windows, tool windows, and cloaked UWP/virtual-desktop windows.
+- **Non-blocking multi-threaded capture and clean shutdown**: Runs each active stream in an isolated `CaptureWorker(QThread)` paced to ~45 FPS and loads picker previews asynchronously via `ThumbnailLoaderWorker`. Both workers use `threading.Event` for immediate cancellation, hold the last frame while a target window is minimized, and reset the slot cleanly if a window closes or a monitor disconnects.
+- **Live edge cropping (Clean Mode) and aspect rendering**: Applies clamped `CropMargins` slices directly on the BGRA NumPy buffer prior to `QImage.Format_RGB32` conversion (avoiding GDI zero-alpha transparency artifacts), paired with live `cover` / `contain` scaling inside anti-aliased `QPainterPath` rounded viewports.
+- **Auto-hiding overlay and local state persistence**: Fades the floating control bar out after 2.5 s of pointer inactivity via `QGraphicsOpacityEffect` + `QPropertyAnimation`, and persists custom device labels, crop margins, and fit modes in a gitignored `config.json`.
+
+## Tech Stack
+
+- **Language**: Python 3.10+
+- **UI Framework**: PySide6 (Qt 6 Widgets, `QPainter`, `QThread`, QSS)
+- **Capture & OS Integration**: `mss` (monitor capture and region fallback), `pywin32` + `ctypes` (`user32`, `dwmapi`, `kernel32` Win32/DWM APIs)
+- **Frame Processing**: NumPy (zero-copy buffer views, clamped margin slicing, strided blank-frame detection)
+
+## How to Run
+
+### Requirements
+
+- Windows 10 or 11 (64-bit) — relies on Win32 GDI/DWM APIs
+- Python 3.10 or newer
+- Optional: [`scrcpy`](https://github.com/Genymobile/scrcpy) for mirroring an Android device (recommended: `scrcpy --window-borderless`)
+
+### Setup
+
 ```powershell
 git clone https://github.com/IlayOr-Chen/dualstage.git
 cd dualstage
-```
-
-### 2. Create and activate a virtual environment (`.venv`)
-
-**PowerShell:**
-```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-> **Tip:** If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or run Python directly via `.\.venv\Scripts\python.exe`.
-
-**Command Prompt (CMD):**
-```bat
-python -m venv .venv
-.venv\Scripts\activate.bat
-```
-
-### 3. Install dependencies
-```powershell
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-### 4. Launch DualStage
+### Launch
+
 ```powershell
 python main.py
 ```
 
----
+Alternatively, run as a Python module or install in editable mode:
 
-## Usage & Controls
+```powershell
+python -m dualstage
+```
 
-| Action / Control | Shortcut / Trigger | Description |
-|---|---|---|
-| **Borderless Fullscreen** | `F11` (or **Fullscreen** button) | Hides window title bar & Windows taskbar completely |
-| **Exit Fullscreen / Close Popover** | `Esc` | Closes open popover first, or exits fullscreen |
-| **Pause / Resume Streams** | `Space` (or **Pause** button) | Freezes/resumes live capture on both devices |
-| **Pick a Source** | Click empty screen or hover → **Change Source** | Opens Zoom-style visual picker modal |
-| **Rename Device Label** | Double-click **Desktop** / **Mobile** | Inline edit saved automatically to `config.json` |
-| **Clean Mode** | **Clean Mode** pill on bottom dock | Toggles smart crop (`Top: 85px`, `Bottom: 48px` default on Desktop) |
-| **Fine-Tune Crop & Aspect** | **Crop & Fit** button on bottom dock | Opens per-device `Top/Bottom/Left/Right` sliders & `Fill`/`Fit` toggle |
-| **Swap Devices** | **Swap** button on bottom dock | Swaps active streams between Laptop and Phone |
-| **Clear Streams** | **Clear** button (dock or popover) | Stops active capture and returns to empty state |
+```powershell
+pip install -e .
+dualstage
+```
 
-### Recommended Live Demo Setup (`Chrome` + `scrcpy`)
-1. Open your web app or slide deck in Chrome/Edge (or VS Code) and connect your phone via [`scrcpy`](https://github.com/Genymobile/scrcpy) (tip: `scrcpy --window-borderless` looks razor-sharp inside the Phone frame).
-2. Run `python main.py` and press **`F11`** for borderless fullscreen.
-3. Click the **Desktop** mockup → single-click your browser/monitor → ensure **Clean Mode** is **On** to hide tabs & taskbar.
-4. Click the **Mobile** mockup → single-click the `scrcpy` window.
-5. Move the mouse away — after 2.5 seconds the floating glass dock smoothly fades out for a pure studio presentation.
+### Controls
 
----
+| Input | Action |
+| --- | --- |
+| Click empty device / hover -> `Change Source` | Open the source picker modal for that slot |
+| Double-click `Desktop` / `Mobile` label | Edit device header label inline (saved to `config.json`) |
+| `Clean Mode` (bottom dock) | Toggle desktop top/bottom crop preset (default: `85 px` top, `48 px` bottom) |
+| `Crop & Fit` (bottom dock) | Adjust per-device `Top/Bottom/Left/Right` crop sliders and `Fill`/`Fit` mode |
+| `Space` | Pause or resume active capture streams |
+| `F11` | Toggle borderless fullscreen |
+| `Esc` | Close active popover or exit fullscreen |
 
-## Project Structure
+## License
 
-| File | Purpose |
-|---|---|
-| `main.py` | Application entry point, Dark Obsidian Studio stage, stream lifecycle, and shortcuts |
-| `theme.py` | Color palette tokens, font resolution, shadow helpers, and global QSS stylesheet |
-| `device_frames.py` | Custom `LaptopFrameWidget` and `PhoneFrameWidget` with painted bezels, rounded `QPainterPath` clipping, hover overlay, and inline editable labels |
-| `source_picker.py` | Zoom-style glassmorphic modal with live monitor & window thumbnails, search filter, and one-click sharing |
-| `capture_engine.py` | Threaded Windows capture (`mss` + Win32 `PrintWindow`), DWM border trimming, window filtering, thumbnails, and live cropping |
-| `control_bar.py` | Auto-hiding floating glass dock, collapsible **Crop & Fit** popover, and `config.json` persistence |
-| `requirements.txt` | Exact Python package dependencies (`PySide6`, `mss`, `pywin32`, `numpy`) |
-
----
-
-## Troubleshooting
-
-- **Target window looks cropped or still shows a title bar:** Click **Crop & Fit → Fine-Tune Crop (px)** and adjust the `Top` / `Bottom` / `Left` / `Right` sliders live — changes take effect immediately and save automatically to `config.json`.
-- **Window minimized:** DualStage safely holds the last frame while a captured window is minimized and resumes automatically when restored. If the window is closed, the slot gracefully returns to the empty state.
-- **Resetting saved settings:** Click **Reset Crop** inside the **Crop & Fit** popover, or delete the local `config.json` file.
+MIT — see [LICENSE](LICENSE).
