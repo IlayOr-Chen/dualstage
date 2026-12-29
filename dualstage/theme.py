@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from PySide6.QtGui import QColor, QFont, QFontDatabase
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
@@ -51,8 +53,9 @@ class Palette:
     GLASS_BORDER_HOVER = "rgba(99, 102, 241, 0.65)"
 
 
+@lru_cache(maxsize=1)
 def resolve_ui_font_family() -> str:
-    """Pick the cleanest installed modern sans-serif font on Windows."""
+    """Pick and cache the cleanest installed modern sans-serif font on Windows."""
     available = set(QFontDatabase.families())
     preferred = [
         "Segoe UI Variable Display",
