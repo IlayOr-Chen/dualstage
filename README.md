@@ -4,6 +4,8 @@
 
 DualStage is a Windows desktop application built with PySide6 that displays a live desktop screen or window alongside a live mobile screen (such as a `scrcpy` window) inside frameless laptop and smartphone device viewports. It captures monitors and individual windows at up to 45 FPS on background worker threads, supports live edge cropping to hide browser chrome and the Windows taskbar, and runs in borderless fullscreen for live technical demos and recordings.
 
+![DualStage application interface](assets/preview.png)
+
 ## Technical Architecture
 
 The application separates Win32/DWM screen capture from Qt GUI painting using dedicated `QThread` workers that emit `QImage` frames across Qt queued signals.
