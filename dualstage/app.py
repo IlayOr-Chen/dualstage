@@ -18,9 +18,14 @@ from .theme import Palette, build_app_stylesheet, make_font, resolve_ui_font_fam
 
 
 class LiveStatusBadge(QWidget):
-    """Sleek translucent top-corner '● LIVE' studio badge with soft pulsing dot."""
+    """Translucent top-corner ``LIVE`` / ``PAUSED`` status pill with a pulsing indicator dot."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
+        """Initialize the status badge and start its 45 ms pulse animation timer.
+
+        Args:
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self._phase: float = 0.0
         self._paused: bool = False
@@ -45,9 +50,15 @@ class LiveStatusBadge(QWidget):
         self._timer.start()
 
     def set_paused(self, paused: bool) -> None:
+        """Switch between pulsing ``LIVE`` mode and steady amber ``PAUSED`` mode.
+
+        Args:
+            paused: ``True`` to pause animation and display ``PAUSED``, ``False`` for live pulse.
+        """
         self._paused = paused
         self._label.setText("PAUSED" if paused else "LIVE")
         if paused:
+            # Stop timer while paused to eliminate idle repaints
             self._timer.stop()
             self._phase = 0.0
         else:
@@ -56,6 +67,7 @@ class LiveStatusBadge(QWidget):
         self.update()
 
     def _tick(self) -> None:
+        """Advance the sinusoidal pulse phase and schedule a repaint while visible."""
         win = self.window()
         if not self.isVisible() or (win is not None and win.isMinimized()):
             return
@@ -63,6 +75,11 @@ class LiveStatusBadge(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:
+        """Paint the rounded pill background, soft halo, and core broadcast indicator dot.
+
+        Args:
+            event: Qt paint event.
+        """
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -91,9 +108,10 @@ class LiveStatusBadge(QWidget):
 
 
 class DualStageWindow(QWidget):
-    """Main Dark Obsidian Studio stage displaying Laptop (~74%) and Phone (~24%) side-by-side."""
+    """Main application stage hosting side-by-side Laptop (~74%) and Phone (~24%) viewports."""
 
     def __init__(self) -> None:
+        """Initialize saved profiles, device frames, floating overlays, and global event filter."""
         super().__init__()
         self.setWindowTitle("DualStage")
         self.setMinimumSize(1024, 620)
@@ -109,11 +127,13 @@ class DualStageWindow(QWidget):
         self._build_overlays()
         self._apply_saved_profiles()
 
+        # App-wide event filter wakes the auto-hiding dock on mouse moves and closes the crop popover on outside clicks
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
 
     def _build_ui(self) -> None:
+        """Construct the top status header and the 74%/24% side-by-side device stage."""
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 14, 24, 18)
         root.setSpacing(6)
@@ -134,7 +154,7 @@ class DualStageWindow(QWidget):
         top_row.addWidget(self._wordmark, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(top_row, 0)
 
-        # Main side-by-side dual-device stage (~74% Laptop | ~24% Phone, ~88% height)
+        # Main side-by-side dual-device stage (~74% Laptop | ~24% Phone)
         stage_row = QHBoxLayout()
         stage_row.setContentsMargins(4, 2, 4, 4)
         stage_row.setSpacing(22)
@@ -152,6 +172,7 @@ class DualStageWindow(QWidget):
         self.phone_frame.title_changed.connect(lambda text: self._on_title_changed("phone", text))
 
     def _build_overlays(self) -> None:
+        """Instantiate and wire the floating bottom control bar and crop/aspect popover."""
         self._control_bar = FloatingControlBar(self)
         self._crop_popover = CropPopover(self._profiles, self)
 
@@ -173,6 +194,7 @@ class DualStageWindow(QWidget):
         self.reposition_overlays()
 
     def _apply_saved_profiles(self) -> None:
+        """Apply persisted labels, aspect modes, and Clean Mode button state on startup."""
         for slot in ("laptop", "phone"):
             profile = self._profiles[slot]
             frame = self._frame_for_slot(slot)
@@ -181,7 +203,7 @@ class DualStageWindow(QWidget):
         self._control_bar.set_clean_mode_active(self._profiles["laptop"].clean_mode)
 
     def reposition_overlays(self) -> None:
-        """Anchor the floating glass dock at bottom center and the crop popover right above it."""
+        """Anchor the floating dock at bottom center and position the crop popover above it."""
         self._control_bar.adjustSize()
         bar_w = self._control_bar.width()
         bar_h = self._control_bar.height()
@@ -198,6 +220,12 @@ class DualStageWindow(QWidget):
 
     # -- Stream Management ------------------------------------------------
     def start_stream(self, slot: str, source: SourceInfo) -> None:
+        """Start a dedicated 45 FPS ``CaptureWorker`` thread for the given device slot.
+
+        Args:
+            slot: Target slot (``"laptop"`` or ``"phone"``).
+            source: Selected monitor or window ``SourceInfo``.
+        """
         self.stop_stream(slot)
         frame_widget = self._frame_for_slot(slot)
         frame_widget.set_source(source)
@@ -212,6 +240,12 @@ class DualStageWindow(QWidget):
         worker.start()
 
     def stop_stream(self, slot: str, notice: str = "") -> None:
+        """Stop and clean up any running ``CaptureWorker`` on a slot and reset its viewport.
+
+        Args:
+            slot: Slot identifier (``"laptop"`` or ``"phone"``).
+            notice: Optional message to show in the empty viewport (e.g. when a window closes).
+        """
         worker = self._workers.get(slot)
         if worker is not None:
             try:
@@ -225,13 +259,31 @@ class DualStageWindow(QWidget):
         self._frame_for_slot(slot).set_source(None, notice=notice)
 
     def _on_source_lost(self, slot: str, reason: str) -> None:
+        """Reset a device slot gracefully when its monitor disconnects or target window closes.
+
+        Args:
+            slot: Slot identifier whose stream ended.
+            reason: Human-readable disconnect reason emitted by ``CaptureWorker``.
+        """
         self.stop_stream(slot, notice=f"{reason} — click to share a new source")
 
-    def _frame_for_slot(self, slot: str):
+    def _frame_for_slot(self, slot: str) -> LaptopFrameWidget | PhoneFrameWidget:
+        """Return the device frame widget corresponding to ``slot``.
+
+        Args:
+            slot: Either ``"laptop"`` or ``"phone"``.
+
+        Returns:
+            ``self.laptop_frame`` for ``"laptop"``, otherwise ``self.phone_frame``.
+        """
         return self.laptop_frame if slot == "laptop" else self.phone_frame
 
     def open_source_picker(self, slot: str) -> None:
-        """Open the Zoom-style visual source picker modal for the given device slot."""
+        """Open the modal visual source picker and start streaming if a source is chosen.
+
+        Args:
+            slot: Target slot (``"laptop"`` or ``"phone"``).
+        """
         self._close_crop_popover()
         frame = self._frame_for_slot(slot)
         active_id = frame.source.source_id if frame.source is not None else None
@@ -245,11 +297,23 @@ class DualStageWindow(QWidget):
 
     # -- Control Bar & Crop Actions ---------------------------------------
     def _on_title_changed(self, slot: str, new_title: str) -> None:
+        """Persist an inline-edited device label and sync the popover tab text.
+
+        Args:
+            slot: Edited slot identifier.
+            new_title: Newly committed title string.
+        """
         self._profiles[slot].label = new_title
         self._crop_popover.sync_profiles(self._profiles)
         self._config_store.save(self._profiles)
 
     def _on_profile_changed(self, slot: str, profile: DeviceProfile) -> None:
+        """Apply updated crop margins and fit mode to the live worker/frame and persist config.
+
+        Args:
+            slot: Modified slot identifier.
+            profile: Updated ``DeviceProfile`` instance.
+        """
         self._profiles[slot] = profile
         self._frame_for_slot(slot).set_fit_mode(profile.fit_mode)
         worker = self._workers.get(slot)
@@ -260,12 +324,14 @@ class DualStageWindow(QWidget):
         self._config_store.save(self._profiles)
 
     def _toggle_laptop_clean_mode(self) -> None:
+        """Toggle Clean Mode on the Desktop slot from the quick button on the bottom dock."""
         profile = self._profiles["laptop"]
         profile.clean_mode = not profile.clean_mode
         self._crop_popover.sync_profiles(self._profiles)
         self._on_profile_changed("laptop", profile)
 
     def _toggle_crop_popover(self) -> None:
+        """Toggle visibility of the Display & Smart Crop popover anchored above the dock."""
         if self._crop_popover.isVisible():
             self._close_crop_popover()
         else:
@@ -276,18 +342,30 @@ class DualStageWindow(QWidget):
             self._control_bar.set_crop_popover_open(True)
 
     def _close_crop_popover(self) -> None:
+        """Hide the crop popover and release the control bar's pinned-open state."""
         if self._crop_popover.isVisible():
             self._crop_popover.hide()
             self._control_bar.set_crop_popover_open(False)
 
     def _pick_from_popover(self, slot: str) -> None:
+        """Dismiss the popover and open the source picker for ``slot``.
+
+        Args:
+            slot: Slot identifier selected in the popover.
+        """
         self._close_crop_popover()
         self.open_source_picker(slot)
 
     def _clear_from_popover(self, slot: str) -> None:
+        """Stop the active stream for the slot currently selected in the popover.
+
+        Args:
+            slot: Slot identifier to clear.
+        """
         self.stop_stream(slot)
 
     def toggle_pause(self) -> None:
+        """Toggle pause/resume state across the status badge, control bar, frames, and workers."""
         self._paused = not self._paused
         self._live_badge.set_paused(self._paused)
         self._control_bar.set_paused(self._paused)
@@ -298,6 +376,7 @@ class DualStageWindow(QWidget):
         self.reposition_overlays()
 
     def swap_sources(self) -> None:
+        """Swap the active capture sources between the Laptop and Phone viewports."""
         src_laptop = self.laptop_frame.source
         src_phone = self.phone_frame.source
         if src_laptop is None and src_phone is None:
@@ -310,6 +389,7 @@ class DualStageWindow(QWidget):
             self.start_stream("phone", src_laptop)
 
     def clear_all_sources(self) -> None:
+        """Stop all active capture workers and reset pause state if paused."""
         self.stop_stream("laptop")
         self.stop_stream("phone")
         if self._paused:
@@ -317,6 +397,7 @@ class DualStageWindow(QWidget):
 
     # -- Fullscreen, Events & Studio Backdrop -----------------------------
     def toggle_fullscreen(self) -> None:
+        """Switch between normal windowed mode and borderless fullscreen."""
         if self.isFullScreen():
             self.showNormal()
             self._control_bar.set_fullscreen(False)
@@ -326,21 +407,41 @@ class DualStageWindow(QWidget):
         self.reposition_overlays()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Wake the floating dock on pointer movement and dismiss the crop popover on outside clicks.
+
+        Args:
+            watched: Target ``QObject`` receiving the event.
+            event: Intercepted ``QEvent``.
+
+        Returns:
+            Result of ``super().eventFilter(watched, event)`` (never consumes the event).
+        """
         if event.type() == QEvent.Type.MouseMove and self.isActiveWindow():
             self._control_bar.notify_activity()
         elif event.type() == QEvent.Type.MouseButtonPress and self._crop_popover.isVisible():
             if isinstance(watched, QWidget):
                 in_popover = watched is self._crop_popover or self._crop_popover.isAncestorOf(watched)
                 in_bar = watched is self._control_bar or self._control_bar.isAncestorOf(watched)
+                # Close popover only when clicking inside this window outside both overlays
                 if not in_popover and not in_bar and (watched is self or self.isAncestorOf(watched)):
                     self._close_crop_popover()
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:
+        """Keep the floating dock and popover centered on window resize.
+
+        Args:
+            event: Qt resize event.
+        """
         super().resizeEvent(event)
         self.reposition_overlays()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Handle global stage shortcuts (``F11``, ``Esc``, and ``Space``).
+
+        Args:
+            event: Qt key press event.
+        """
         if event.key() == Qt.Key.Key_F11:
             self.toggle_fullscreen()
             event.accept()
@@ -354,6 +455,7 @@ class DualStageWindow(QWidget):
                 self.toggle_fullscreen()
                 event.accept()
                 return
+        # Ignore Space while editing an inline device label so users can type spaces
         if event.key() == Qt.Key.Key_Space and not isinstance(self.focusWidget(), QLineEdit):
             self.toggle_pause()
             event.accept()
@@ -361,6 +463,11 @@ class DualStageWindow(QWidget):
         super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:
+        """Paint the Dark Obsidian Studio backdrop gradient and subtle radial device glows.
+
+        Args:
+            event: Qt paint event.
+        """
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = float(self.width())
@@ -372,20 +479,25 @@ class DualStageWindow(QWidget):
         bg.setColorAt(1.0, QColor(Palette.BG_BOTTOM))
         painter.fillRect(self.rect(), bg)
 
-        # Very soft radial indigo/cyan glow behind the laptop
+        # Soft radial indigo/cyan glow behind the laptop viewport
         laptop_glow = QRadialGradient(QPointF(w * 0.36, h * 0.52), max(w, h) * 0.42)
         laptop_glow.setColorAt(0.0, Palette.GLOW_LAPTOP_PRIMARY)
         laptop_glow.setColorAt(0.52, Palette.GLOW_LAPTOP_SECONDARY)
         laptop_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillRect(self.rect(), laptop_glow)
 
-        # Very soft radial teal glow behind the smartphone
+        # Soft radial teal glow behind the smartphone viewport
         phone_glow = QRadialGradient(QPointF(w * 0.85, h * 0.52), max(w, h) * 0.28)
         phone_glow.setColorAt(0.0, Palette.GLOW_PHONE_TEAL)
         phone_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillRect(self.rect(), phone_glow)
 
     def closeEvent(self, event) -> None:
+        """Uninstall event filter, persist profiles, and terminate capture workers on exit.
+
+        Args:
+            event: Qt close event.
+        """
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
@@ -396,6 +508,11 @@ class DualStageWindow(QWidget):
 
 
 def main() -> int:
+    """Launch the DualStage Qt desktop application on Windows.
+
+    Returns:
+        Process exit status code (``0`` on clean exit, ``1`` on unsupported platforms).
+    """
     if sys.platform != "win32":
         print("DualStage requires Windows (Win32 DWM/GDI capture APIs).", file=sys.stderr)
         return 1

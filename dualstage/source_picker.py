@@ -30,9 +30,15 @@ from .theme import Palette, apply_soft_shadow, make_font
 
 
 class _ThumbnailViewport(QWidget):
-    """Crisp rounded thumbnail canvas for a monitor or window preview card."""
+    """Rounded preview canvas rendering a monitor/window thumbnail or loading placeholder."""
 
     def __init__(self, kind: str, parent: Optional[QWidget] = None) -> None:
+        """Initialize the thumbnail canvas.
+
+        Args:
+            kind: Source kind (``"monitor"`` or ``"window"``), used for placeholder text.
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self._kind = kind
         self._image: Optional[QImage] = None
@@ -40,10 +46,20 @@ class _ThumbnailViewport(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_image(self, image: QImage) -> None:
+        """Set the captured preview thumbnail and schedule a repaint.
+
+        Args:
+            image: Scaled ``QImage`` thumbnail.
+        """
         self._image = image
         self.update()
 
     def paintEvent(self, event) -> None:
+        """Paint the clipped rounded thumbnail using aspect-preserving letterbox scaling.
+
+        Args:
+            event: Qt paint event.
+        """
         painter = QPainter(self)
         painter.setRenderHints(
             QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
@@ -67,7 +83,6 @@ class _ThumbnailViewport(QWidget):
             dy = rect.y() + (rect.height() - th) * 0.5
             painter.drawImage(QRectF(dx, dy, tw, th), self._image)
         else:
-            # Subtle loading placeholder
             painter.setPen(QColor(148, 163, 184, 110))
             painter.setFont(make_font(9, QFont.Weight.Normal))
             placeholder = "Capturing screen…" if self._kind == "monitor" else "Capturing preview…"
@@ -80,9 +95,9 @@ class _ThumbnailViewport(QWidget):
 
 
 class SourcePreviewCard(QFrame):
-    """Single-click visual card displaying thumbnail, title, and resolution."""
+    """Single-click preview card displaying a source's thumbnail, title, and resolution."""
 
-    clicked = Signal(object)  # emits SourceInfo
+    clicked = Signal(object)  # Emits SourceInfo
 
     def __init__(
         self,
@@ -90,6 +105,13 @@ class SourcePreviewCard(QFrame):
         is_active: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
+        """Build a preview card for a monitor or window source.
+
+        Args:
+            source: ``SourceInfo`` descriptor represented by this card.
+            is_active: ``True`` if this source is currently streaming in the target slot.
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self.source = source
         self._is_active = is_active
@@ -149,10 +171,16 @@ class SourcePreviewCard(QFrame):
         layout.addWidget(self._sub_lbl)
 
     def set_thumbnail(self, image: QImage) -> None:
+        """Store and render an asynchronously captured thumbnail on this card.
+
+        Args:
+            image: Scaled preview ``QImage``.
+        """
         self.source.thumbnail = image
         self._thumb.set_image(image)
 
     def _apply_style(self) -> None:
+        """Update card border and background colors based on hover and active states."""
         if self._hovered:
             border = "1.5px solid rgba(99, 102, 241, 0.92)"
             bg = "rgba(30, 41, 59, 0.88)"
@@ -174,16 +202,31 @@ class SourcePreviewCard(QFrame):
         )
 
     def enterEvent(self, event) -> None:
+        """Highlight the card border when hovered.
+
+        Args:
+            event: Qt enter event.
+        """
         self._hovered = True
         self._apply_style()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        """Restore resting card border style on pointer exit.
+
+        Args:
+            event: Qt leave event.
+        """
         self._hovered = False
         self._apply_style()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        """Emit ``clicked`` with this card's ``SourceInfo`` on left click.
+
+        Args:
+            event: Qt mouse press event.
+        """
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(self.source)
             event.accept()
@@ -192,7 +235,7 @@ class SourcePreviewCard(QFrame):
 
 
 class SourcePickerDialog(QDialog):
-    """Zoom-style 'Select a Screen or Window' dark glassmorphic modal dialog."""
+    """Frameless glassmorphic modal dialog for selecting a live monitor or open window."""
 
     def __init__(
         self,
@@ -200,6 +243,13 @@ class SourcePickerDialog(QDialog):
         active_source_id: Optional[str] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
+        """Initialize the source picker dialog and immediately start background enumeration.
+
+        Args:
+            target_label: Display name of the destination slot (e.g. ``"Desktop"`` or ``"Mobile"``).
+            active_source_id: Optional ``source_id`` currently active in that slot to badge as ``ACTIVE``.
+            parent: Parent window used for centering the modal.
+        """
         super().__init__(parent)
         self._target_label = target_label
         self._active_source_id = active_source_id
@@ -222,9 +272,15 @@ class SourcePickerDialog(QDialog):
 
     @property
     def selected_source(self) -> Optional[SourceInfo]:
+        """Return the ``SourceInfo`` chosen by the user, or ``None`` if canceled.
+
+        Returns:
+            Selected ``SourceInfo`` or ``None``.
+        """
         return self._selected_source
 
     def _build_ui(self) -> None:
+        """Construct the modal panel, search/refresh header, scrollable card grids, and footer."""
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 18, 18, 18)
 
@@ -263,7 +319,7 @@ class SourcePickerDialog(QDialog):
         title_col.addWidget(sub_lbl)
         header.addLayout(title_col, 1)
 
-        # Search Box
+        # Live filter input
         self._search_input = QLineEdit(self._panel)
         self._search_input.setPlaceholderText("Search windows or screens…")
         self._search_input.setClearButtonEnabled(True)
@@ -287,7 +343,7 @@ class SourcePickerDialog(QDialog):
         self._search_input.textChanged.connect(self._render_cards)
         header.addWidget(self._search_input)
 
-        # Refresh Button
+        # Refresh sources button
         self._refresh_btn = QPushButton("Refresh", self._panel)
         self._refresh_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._refresh_btn.setFixedHeight(34)
@@ -311,7 +367,7 @@ class SourcePickerDialog(QDialog):
         self._refresh_btn.clicked.connect(self.refresh_sources)
         header.addWidget(self._refresh_btn)
 
-        # Close Button
+        # Close button
         close_btn = QPushButton("✕", self._panel)
         close_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         close_btn.setFixedSize(34, 34)
@@ -387,7 +443,7 @@ class SourcePickerDialog(QDialog):
         self._scroll.setWidget(self._content)
         root.addWidget(self._scroll, 1)
 
-        # Subtle bottom hint
+        # Bottom keyboard/interaction hint
         footer = QLabel("Single-click any card to start streaming immediately  ·  Press Esc to cancel", self._panel)
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         footer.setFont(make_font(8, QFont.Weight.Normal))
@@ -395,6 +451,14 @@ class SourcePickerDialog(QDialog):
         root.addWidget(footer)
 
     def _make_section_header(self, text: str) -> QLabel:
+        """Create a styled section heading for the monitor or window grid.
+
+        Args:
+            text: Section heading label.
+
+        Returns:
+            Configured ``QLabel``.
+        """
         lbl = QLabel(text, self._content)
         lbl.setFont(make_font(10, QFont.Weight.DemiBold))
         lbl.setStyleSheet("color: #CBD5E1; letter-spacing: 0.4px; background: transparent;")
@@ -402,6 +466,7 @@ class SourcePickerDialog(QDialog):
 
     # -- Source Loading & Filtering ---------------------------------------
     def refresh_sources(self) -> None:
+        """Cancel any active scan and launch a fresh ``ThumbnailLoaderWorker`` thread."""
         self._stop_loader()
         self._refresh_btn.setEnabled(False)
         self._refresh_btn.setText("Refreshing…")
@@ -413,6 +478,7 @@ class SourcePickerDialog(QDialog):
         self._loader.start()
 
     def _stop_loader(self) -> None:
+        """Cancel, disconnect, and clean up the background thumbnail loader if running."""
         if self._loader is not None:
             self._loader.cancel()
             try:
@@ -427,11 +493,23 @@ class SourcePickerDialog(QDialog):
             self._loader = None
 
     def _on_sources_enumerated(self, monitors: list[SourceInfo], windows: list[SourceInfo]) -> None:
+        """Store discovered monitors/windows and render placeholder cards immediately.
+
+        Args:
+            monitors: Enumerated monitor ``SourceInfo`` list.
+            windows: Enumerated window ``SourceInfo`` list.
+        """
         self._monitors = monitors
         self._windows = windows
         self._render_cards()
 
     def _on_thumbnail_ready(self, source_id: str, thumb: QImage) -> None:
+        """Attach a newly captured thumbnail to its matching ``SourceInfo`` and visible card.
+
+        Args:
+            source_id: Unique source identifier (``"monitor:<idx>"`` or ``"window:<hwnd>"``).
+            thumb: Captured preview ``QImage``.
+        """
         for src in self._monitors + self._windows:
             if src.source_id == source_id:
                 src.thumbnail = thumb
@@ -441,10 +519,16 @@ class SourcePickerDialog(QDialog):
             card.set_thumbnail(thumb)
 
     def _on_loading_finished(self) -> None:
+        """Re-enable the Refresh button after all thumbnails have finished loading."""
         self._refresh_btn.setEnabled(True)
         self._refresh_btn.setText("Refresh")
 
     def _clear_grid(self, grid: QGridLayout) -> None:
+        """Remove and schedule deletion for all widgets inside a ``QGridLayout``.
+
+        Args:
+            grid: Target grid layout to clear.
+        """
         while grid.count():
             item = grid.takeAt(0)
             widget = item.widget()
@@ -452,12 +536,22 @@ class SourcePickerDialog(QDialog):
                 widget.deleteLater()
 
     def _matches_query(self, src: SourceInfo, query: str) -> bool:
+        """Check whether a source matches the current case-insensitive search substring.
+
+        Args:
+            src: Candidate ``SourceInfo``.
+            query: Lowercased search text.
+
+        Returns:
+            ``True`` if ``query`` is empty or appears in title, app name, or resolution.
+        """
         if not query:
             return True
         haystack = f"{src.title} {src.app_name} {src.resolution_text}".lower()
         return query in haystack
 
     def _render_cards(self) -> None:
+        """Rebuild the 3-column monitor and window card grids filtered by the search input."""
         query = self._search_input.text().strip().lower()
         self._clear_grid(self._monitors_grid)
         self._clear_grid(self._windows_grid)
@@ -494,24 +588,45 @@ class SourcePickerDialog(QDialog):
         self._empty_lbl.setVisible(not filtered_monitors and not filtered_windows)
 
     def _select_source(self, source: SourceInfo) -> None:
+        """Record the clicked source, stop background loading, and accept the dialog.
+
+        Args:
+            source: ``SourceInfo`` selected by the user.
+        """
         self._selected_source = source
         self._stop_loader()
         self.accept()
 
     # -- Events -----------------------------------------------------------
     def showEvent(self, event) -> None:
+        """Center the frameless modal over its parent window when displayed.
+
+        Args:
+            event: Qt show event.
+        """
         super().showEvent(event)
         if self.parentWidget() is not None:
             parent_geo = self.parentWidget().frameGeometry()
             self.move(parent_geo.center() - self.rect().center())
 
     def closeEvent(self, event) -> None:
+        """Ensure the thumbnail worker thread stops before the dialog closes.
+
+        Args:
+            event: Qt close event.
+        """
         self._stop_loader()
         super().closeEvent(event)
 
     def reject(self) -> None:
+        """Stop background thumbnail loading before dismissing the dialog."""
         self._stop_loader()
         super().reject()
 
     def sizeHint(self) -> QSize:
+        """Return the preferred default modal size.
+
+        Returns:
+            Suggested ``QSize(920, 640)``.
+        """
         return QSize(920, 640)

@@ -39,11 +39,17 @@ from .theme import Palette, make_font
 
 
 class EditableDeviceLabel(QWidget):
-    """Subtle studio header label above a device that edits inline on double-click."""
+    """Header label above a device slot that switches to an inline ``QLineEdit`` on double-click."""
 
     title_changed = Signal(str)
 
     def __init__(self, initial_text: str, parent: Optional[QWidget] = None) -> None:
+        """Initialize the label/editor stack.
+
+        Args:
+            initial_text: Initial visible device title (e.g. ``"Desktop"`` or ``"Mobile"``).
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self._text = initial_text
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -53,6 +59,7 @@ class EditableDeviceLabel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        # Stack index 0 = display QLabel, index 1 = inline QLineEdit
         self._stack = QStackedWidget(self)
         self._stack.setFixedHeight(28)
         layout.addWidget(self._stack)
@@ -101,15 +108,30 @@ class EditableDeviceLabel(QWidget):
 
     @property
     def title(self) -> str:
+        """Return the current committed label text.
+
+        Returns:
+            Current device title string.
+        """
         return self._text
 
     def set_title(self, text: str) -> None:
+        """Programmatically set the label text without emitting ``title_changed``.
+
+        Args:
+            text: New label text (blank strings keep the existing text).
+        """
         cleaned = text.strip() or self._text
         self._text = cleaned
         self._label.setText(cleaned)
         self._editor.setText(cleaned)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        """Enter inline editing mode when left-double-clicked.
+
+        Args:
+            event: Qt mouse double-click event.
+        """
         if event.button() == Qt.MouseButton.LeftButton:
             self._start_edit()
             event.accept()
@@ -117,6 +139,11 @@ class EditableDeviceLabel(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event) -> None:
+        """Cancel inline editing and restore the prior text on ``Escape``.
+
+        Args:
+            event: Qt key press event.
+        """
         if self._stack.currentIndex() == 1 and event.key() == Qt.Key.Key_Escape:
             self._editor.setText(self._text)
             self._stack.setCurrentIndex(0)
@@ -125,12 +152,14 @@ class EditableDeviceLabel(QWidget):
         super().keyPressEvent(event)
 
     def _start_edit(self) -> None:
+        """Switch to the ``QLineEdit``, focus it, and select all text."""
         self._editor.setText(self._text)
         self._stack.setCurrentIndex(1)
         self._editor.setFocus()
         self._editor.selectAll()
 
     def _commit_edit(self) -> None:
+        """Commit non-empty edited text, emit ``title_changed``, and return to label view."""
         if self._stack.currentIndex() != 1:
             return
         new_text = self._editor.text().strip()
@@ -144,11 +173,18 @@ class EditableDeviceLabel(QWidget):
 
 
 class _DeviceDisplayCanvas(QWidget):
-    """Base painted hardware bezel + anti-aliased rounded live-video viewport."""
+    """Base painted hardware bezel and anti-aliased rounded live-video viewport."""
 
     pick_source_requested = Signal()
 
     def __init__(self, device_kind: str, accent_color: QColor, parent: Optional[QWidget] = None) -> None:
+        """Initialize the shared device canvas and hover quick-switch overlay.
+
+        Args:
+            device_kind: Either ``"laptop"`` or ``"phone"``.
+            accent_color: Accent ``QColor`` used for subtle empty-state radial glow.
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self._device_kind = device_kind  # "laptop" or "phone"
         self._accent = accent_color
@@ -164,7 +200,7 @@ class _DeviceDisplayCanvas(QWidget):
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        # Hover quick-switch button shown only while streaming & hovered
+        # Floating quick-switch pill displayed near the top of the screen while streaming & hovered
         self._hover_bar = QWidget(self)
         self._hover_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._hover_bar.setStyleSheet(
@@ -211,17 +247,38 @@ class _DeviceDisplayCanvas(QWidget):
     # -- Public API -------------------------------------------------------
     @property
     def source(self) -> Optional[SourceInfo]:
+        """Return the active ``SourceInfo``, or ``None`` if idle.
+
+        Returns:
+            Active source descriptor or ``None``.
+        """
         return self._source
 
     @property
     def fit_mode(self) -> str:
+        """Return the current aspect scaling mode.
+
+        Returns:
+            Either ``"cover"`` (Fill) or ``"contain"`` (Fit).
+        """
         return self._fit_mode
 
     def set_frame(self, image: QImage) -> None:
+        """Replace the latest captured frame and schedule a repaint.
+
+        Args:
+            image: Newly captured ``QImage`` emitted by ``CaptureWorker``.
+        """
         self._frame = image
         self.update()
 
     def set_source(self, source: Optional[SourceInfo], notice: str = "") -> None:
+        """Bind or clear the active capture source displayed in this viewport.
+
+        Args:
+            source: Active ``SourceInfo``, or ``None`` to reset to the empty state.
+            notice: Optional status/error message shown in the empty state (e.g. window closed).
+        """
         self._source = source
         self._status_notice = notice
         if source is None:
@@ -239,34 +296,57 @@ class _DeviceDisplayCanvas(QWidget):
         self.update()
 
     def set_fit_mode(self, mode: str) -> None:
+        """Set how captured frames scale within the viewport.
+
+        Args:
+            mode: ``"cover"`` (fill viewport, cropping overflow) or ``"contain"`` (letterbox).
+        """
         if mode in ("cover", "contain") and mode != self._fit_mode:
             self._fit_mode = mode
             self.update()
 
     def set_paused(self, paused: bool) -> None:
+        """Toggle the in-viewport ``PAUSED`` badge overlay.
+
+        Args:
+            paused: ``True`` if capture is paused, ``False`` otherwise.
+        """
         self._paused = paused
         self.update()
 
     # -- Layout & Geometry (implemented by subclasses) --------------------
     def _compute_geometry(self) -> tuple[QRectF, QRectF, float, float]:
-        """Return ``(outer_rect, screen_rect, outer_radius, screen_radius)``."""
+        """Calculate chassis and screen rectangles plus their corner radii.
+
+        Returns:
+            A 4-tuple ``(outer_rect, screen_rect, outer_radius, screen_radius)``.
+        """
         raise NotImplementedError
 
     def _paint_hardware_details(self, painter: QPainter, outer_rect: QRectF, screen_rect: QRectF) -> None:
-        """Paint device-specific hardware elements (webcam, lip, Dynamic Island, buttons)."""
+        """Paint device-specific hardware elements on top of the bezel and screen.
+
+        Args:
+            painter: Active ``QPainter`` for the current paint pass.
+            outer_rect: Outer chassis bounding rectangle.
+            screen_rect: Inner display viewport rectangle.
+        """
         raise NotImplementedError
 
     def _reposition_hover_bar(self) -> None:
+        """Center the hover quick-switch pill near the top of the screen viewport."""
         if self._screen_rect.isEmpty():
             return
         self._hover_bar.adjustSize()
         bar_w = min(self._hover_bar.width(), int(self._screen_rect.width() - 24))
         bar_h = self._hover_bar.height()
         x = int(self._screen_rect.center().x() - bar_w / 2)
+        # Offset lower on the phone so the pill clears the Dynamic Island cutout
         y = int(self._screen_rect.top() + (36 if self._device_kind == "phone" else 14))
         self._hover_bar.setGeometry(x, y, bar_w, bar_h)
 
     def _update_cursor(self) -> None:
+        """Show a pointing-hand cursor when hovering over an empty clickable screen."""
         if self._source is None and self._hovered_screen:
             self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         else:
@@ -274,11 +354,21 @@ class _DeviceDisplayCanvas(QWidget):
 
     # -- Events -----------------------------------------------------------
     def resizeEvent(self, event) -> None:
+        """Recompute cached screen geometry and reposition the hover bar on resize.
+
+        Args:
+            event: Qt resize event.
+        """
         super().resizeEvent(event)
         _, self._screen_rect, _, self._screen_radius = self._compute_geometry()
         self._reposition_hover_bar()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        """Track pointer entry/exit relative to the inner screen rect and toggle hover bar.
+
+        Args:
+            event: Qt mouse move event.
+        """
         inside = self._screen_rect.contains(event.position())
         if inside != self._hovered_screen:
             self._hovered_screen = inside
@@ -293,6 +383,11 @@ class _DeviceDisplayCanvas(QWidget):
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
+        """Clear hover state and hide the quick-switch bar when the pointer leaves the widget.
+
+        Args:
+            event: Qt leave event.
+        """
         self._hovered_screen = False
         self._hover_bar.hide()
         self._update_cursor()
@@ -300,6 +395,11 @@ class _DeviceDisplayCanvas(QWidget):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        """Emit ``pick_source_requested`` when clicking inside an empty screen viewport.
+
+        Args:
+            event: Qt mouse press event.
+        """
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self._source is None
@@ -312,6 +412,11 @@ class _DeviceDisplayCanvas(QWidget):
 
     # -- Painting ---------------------------------------------------------
     def paintEvent(self, event) -> None:
+        """Render chassis shadow, titanium bezel, clipped viewport content, and hardware details.
+
+        Args:
+            event: Qt paint event.
+        """
         painter = QPainter(self)
         painter.setRenderHints(
             QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
@@ -321,13 +426,13 @@ class _DeviceDisplayCanvas(QWidget):
         self._screen_rect = screen_rect
         self._screen_radius = screen_r
 
-        # 1. Soft studio drop shadow behind device chassis
+        # 1. Multi-layer soft drop shadow behind device chassis
         self._paint_chassis_shadow(painter, outer_rect, outer_r)
 
         # 2. Dark anodized titanium bezel body
         self._paint_bezel(painter, outer_rect, outer_r)
 
-        # 3. Screen viewport (clipped strictly with anti-aliased QPainterPath)
+        # 3. Screen viewport clipped strictly with an anti-aliased rounded QPainterPath
         screen_path = QPainterPath()
         screen_path.addRoundedRect(screen_rect, screen_r, screen_r)
 
@@ -351,6 +456,13 @@ class _DeviceDisplayCanvas(QWidget):
         self._paint_hardware_details(painter, outer_rect, screen_rect)
 
     def _paint_chassis_shadow(self, painter: QPainter, outer_rect: QRectF, outer_r: float) -> None:
+        """Paint a layered ambient shadow beneath the device bezel.
+
+        Args:
+            painter: Active ``QPainter``.
+            outer_rect: Outer chassis bounding rectangle.
+            outer_r: Outer chassis corner radius.
+        """
         for i, alpha in enumerate((26, 18, 10), start=1):
             expand = i * 5.0
             shadow_rect = outer_rect.adjusted(-expand * 0.7, expand * 0.4, expand * 0.7, expand * 1.15)
@@ -359,6 +471,13 @@ class _DeviceDisplayCanvas(QWidget):
             painter.fillPath(path, QColor(2, 6, 18, alpha))
 
     def _paint_bezel(self, painter: QPainter, outer_rect: QRectF, outer_r: float) -> None:
+        """Paint the metallic gradient bezel body and specular outer rim.
+
+        Args:
+            painter: Active ``QPainter``.
+            outer_rect: Outer chassis bounding rectangle.
+            outer_r: Outer chassis corner radius.
+        """
         body_path = QPainterPath()
         body_path.addRoundedRect(outer_rect, outer_r, outer_r)
 
@@ -378,6 +497,12 @@ class _DeviceDisplayCanvas(QWidget):
         painter.drawPath(body_path)
 
     def _paint_live_frame(self, painter: QPainter, screen_rect: QRectF) -> None:
+        """Draw the latest captured ``QImage`` centered using ``cover`` or ``contain`` scaling.
+
+        Args:
+            painter: Active ``QPainter`` (already clipped to the rounded screen path).
+            screen_rect: Target viewport rectangle.
+        """
         painter.fillRect(screen_rect, QColor(Palette.SCREEN_BG))
         frame = self._frame
         if frame is None or frame.isNull():
@@ -390,22 +515,21 @@ class _DeviceDisplayCanvas(QWidget):
         if fw <= 0 or fh <= 0 or sw <= 0 or sh <= 0:
             return
 
-        if self._fit_mode == "cover":
-            scale = max(sw / fw, sh / fh)
-            target_w = fw * scale
-            target_h = fh * scale
-            dx = screen_rect.x() + (sw - target_w) * 0.5
-            dy = screen_rect.y() + (sh - target_h) * 0.5
-            painter.drawImage(QRectF(dx, dy, target_w, target_h), frame)
-        else:
-            scale = min(sw / fw, sh / fh)
-            target_w = fw * scale
-            target_h = fh * scale
-            dx = screen_rect.x() + (sw - target_w) * 0.5
-            dy = screen_rect.y() + (sh - target_h) * 0.5
-            painter.drawImage(QRectF(dx, dy, target_w, target_h), frame)
+        # "cover" scales by max ratio (fills screen, clipping excess); "contain" uses min (letterboxes)
+        scale = max(sw / fw, sh / fh) if self._fit_mode == "cover" else min(sw / fw, sh / fh)
+        target_w = fw * scale
+        target_h = fh * scale
+        dx = screen_rect.x() + (sw - target_w) * 0.5
+        dy = screen_rect.y() + (sh - target_h) * 0.5
+        painter.drawImage(QRectF(dx, dy, target_w, target_h), frame)
 
     def _paint_empty_state(self, painter: QPainter, screen_rect: QRectF) -> None:
+        """Paint the idle screen surface with a clickable share CTA and optional status notice.
+
+        Args:
+            painter: Active ``QPainter`` (already clipped to the rounded screen path).
+            screen_rect: Inner display viewport rectangle.
+        """
         # Matte dark glass surface with delicate ambient sheen
         bg_grad = QLinearGradient(screen_rect.topLeft(), screen_rect.bottomRight())
         bg_grad.setColorAt(0.0, QColor(Palette.SCREEN_EMPTY_TOP))
@@ -424,7 +548,7 @@ class _DeviceDisplayCanvas(QWidget):
         cy = screen_rect.center().y()
         compact = screen_rect.width() < 320
 
-        # Minimal vector monitor/screen icon above CTA
+        # Minimal vector device icon above CTA
         icon_y = cy - (48 if not compact else 42)
         icon_pen = QPen(QColor(148, 163, 184, 150 if not self._hovered_screen else 220), 1.6)
         painter.setPen(icon_pen)
@@ -432,7 +556,6 @@ class _DeviceDisplayCanvas(QWidget):
         if self._device_kind == "laptop":
             painter.drawRoundedRect(QRectF(cx - 22, icon_y - 14, 44, 28), 5, 5)
             painter.drawLine(QPointF(cx - 28, icon_y + 18), QPointF(cx + 28, icon_y + 18))
-            # Subtle share arrow inside icon
             painter.drawLine(QPointF(cx, icon_y + 5), QPointF(cx, icon_y - 6))
             painter.drawLine(QPointF(cx - 5, icon_y - 1), QPointF(cx, icon_y - 6))
             painter.drawLine(QPointF(cx + 5, icon_y - 1), QPointF(cx, icon_y - 6))
@@ -443,7 +566,7 @@ class _DeviceDisplayCanvas(QWidget):
             painter.drawLine(QPointF(cx - 4, icon_y - 1), QPointF(cx, icon_y - 5))
             painter.drawLine(QPointF(cx + 4, icon_y - 1), QPointF(cx, icon_y - 5))
 
-        # Sleek "Share Screen or Window" pill button
+        # Pill-shaped "Share Screen or Window" CTA button
         btn_text = "Share Screen or Window" if not compact else "Share Window"
         btn_w = min(screen_rect.width() - 32, 256 if not compact else 184)
         btn_h = 42 if not compact else 36
@@ -467,7 +590,7 @@ class _DeviceDisplayCanvas(QWidget):
         painter.setFont(make_font(10 if not compact else 9, QFont.Weight.DemiBold))
         painter.drawText(btn_rect, Qt.AlignmentFlag.AlignCenter, btn_text)
 
-        # Subtle helper caption / source-lost notice underneath
+        # Helper caption or source-lost error notice beneath CTA
         caption = self._status_notice or "Click anywhere to pick a monitor or window"
         caption_rect = QRectF(screen_rect.x() + 18, btn_rect.bottom() + 14, screen_rect.width() - 36, 36)
         painter.setPen(QColor(248, 113, 113, 200) if self._status_notice else QColor(148, 163, 184, 155))
@@ -479,6 +602,12 @@ class _DeviceDisplayCanvas(QWidget):
         )
 
     def _paint_paused_badge(self, painter: QPainter, screen_rect: QRectF) -> None:
+        """Draw a translucent amber ``PAUSED`` pill in the bottom-left corner of the viewport.
+
+        Args:
+            painter: Active ``QPainter``.
+            screen_rect: Inner display viewport rectangle.
+        """
         badge_rect = QRectF(screen_rect.left() + 14, screen_rect.bottom() - 36, 84, 24)
         path = QPainterPath()
         path.addRoundedRect(badge_rect, 12, 12)
@@ -503,9 +632,19 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
     """Ultra-thin anodized Ultrabook display frame with webcam dot and slim bottom lip."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
+        """Initialize the laptop display canvas with indigo accent glow.
+
+        Args:
+            parent: Optional parent widget.
+        """
         super().__init__("laptop", QColor(99, 102, 241), parent)
 
     def _compute_geometry(self) -> tuple[QRectF, QRectF, float, float]:
+        """Compute responsive 16:10 laptop display and bezel rectangles.
+
+        Returns:
+            ``(outer_rect, screen_rect, outer_radius, screen_radius)``.
+        """
         margin_x = 14.0
         margin_top = 4.0
         lip_height = 11.0
@@ -515,8 +654,7 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
         avail_w = max(240.0, self.width() - (margin_x + lip_overhang) * 2)
         avail_h = max(160.0, self.height() - margin_top - margin_bottom)
 
-        # Keep an ultra-generous modern Ultrabook 16:10 display aspect ratio
-        # while expanding smoothly to fill ~85-90% of viewport height.
+        # Keep an Ultrabook ~16:10 display ratio while filling most of the viewport height
         target_aspect = 16.0 / 10.0
         if avail_w / avail_h > target_aspect * 1.12:
             frame_h = avail_h
@@ -540,7 +678,14 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
         return outer_rect, screen_rect, 16.0, 9.0
 
     def _paint_hardware_details(self, painter: QPainter, outer_rect: QRectF, screen_rect: QRectF) -> None:
-        # 1. Tiny top-center webcam dot
+        """Paint the top-center webcam lens and tapered metallic bottom hinge lip.
+
+        Args:
+            painter: Active ``QPainter``.
+            outer_rect: Outer laptop lid bounding rectangle.
+            screen_rect: Inner display viewport rectangle.
+        """
+        # 1. Top-center webcam dot with faint cyan glass glint
         cam_cx = outer_rect.center().x()
         cam_cy = outer_rect.top() + (screen_rect.top() - outer_rect.top()) * 0.5
         painter.setPen(QPen(QColor(71, 85, 105, 120), 1.0))
@@ -550,7 +695,7 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
         painter.setBrush(QColor(56, 189, 248, 110))
         painter.drawEllipse(QPointF(cam_cx - 0.7, cam_cy - 0.7), 1.0, 1.0)
 
-        # 2. Ultra-slim minimalist metallic bottom lip (NO bulky keyboard base)
+        # 2. Slim tapered metallic bottom lip (omits keyboard deck to maximize screen height)
         lip_overhang = min(22.0, outer_rect.width() * 0.024)
         lip_h = 10.0
         lip_rect = QRectF(
@@ -560,7 +705,7 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
             lip_h,
         )
 
-        # Subtle bottom bevel path (flat top, smoothly tapered bottom corners)
+        # Quadratic Bezier silhouette: crisp top edge, smoothly tapered underside corners
         lip_path = QPainterPath()
         lip_path.moveTo(lip_rect.left() + 4, lip_rect.top())
         lip_path.lineTo(lip_rect.right() - 4, lip_rect.top())
@@ -588,7 +733,7 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
             QPointF(lip_rect.right() - 6, lip_rect.top() + 0.6),
         )
 
-        # Minimal centered thumb-notch recess
+        # Centered thumb-notch recess
         notch_w = min(92.0, outer_rect.width() * 0.11)
         notch_rect = QRectF(lip_rect.center().x() - notch_w * 0.5, lip_rect.top(), notch_w, 4.2)
         notch_path = QPainterPath()
@@ -597,12 +742,22 @@ class _LaptopCanvas(_DeviceDisplayCanvas):
 
 
 class _PhoneCanvas(_DeviceDisplayCanvas):
-    """Flagship Smartphone frame with rounded dark-titanium bezel & Dynamic Island pill."""
+    """Smartphone frame with rounded dark-titanium bezel, side buttons, and Dynamic Island."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
+        """Initialize the phone display canvas with teal accent glow.
+
+        Args:
+            parent: Optional parent widget.
+        """
         super().__init__("phone", QColor(20, 184, 166), parent)
 
     def _compute_geometry(self) -> tuple[QRectF, QRectF, float, float]:
+        """Compute responsive 9:19.5 smartphone chassis and screen rectangles.
+
+        Returns:
+            ``(outer_rect, screen_rect, outer_radius, screen_radius)``.
+        """
         margin_x = 10.0
         margin_top = 4.0
         margin_bottom = 14.0
@@ -610,7 +765,7 @@ class _PhoneCanvas(_DeviceDisplayCanvas):
         avail_w = max(140.0, self.width() - margin_x * 2)
         avail_h = max(260.0, self.height() - margin_top - margin_bottom)
 
-        # Modern flagship aspect ratio (~9:19.5) filling ~85-90% viewport height
+        # Modern 9:19.5 portrait aspect ratio filling available height or width
         phone_aspect = 9.0 / 19.5
         if avail_w / avail_h > phone_aspect:
             frame_h = avail_h
@@ -631,18 +786,23 @@ class _PhoneCanvas(_DeviceDisplayCanvas):
         return outer_rect, screen_rect, outer_r, screen_r
 
     def _paint_hardware_details(self, painter: QPainter, outer_rect: QRectF, screen_rect: QRectF) -> None:
-        # 1. Delicate anodized side buttons (volume left, power right)
+        """Paint side volume/power buttons and the top Dynamic Island pill with camera lens.
+
+        Args:
+            painter: Active ``QPainter``.
+            outer_rect: Outer smartphone chassis rectangle.
+            screen_rect: Inner display viewport rectangle.
+        """
+        # 1. Anodized side buttons (volume rockers on left, power button on right)
         painter.setPen(Qt.PenStyle.NoPen)
         btn_color = QColor("#334155")
         painter.setBrush(btn_color)
         h = outer_rect.height()
-        # Left volume buttons
         painter.drawRoundedRect(QRectF(outer_rect.left() - 2.4, outer_rect.top() + h * 0.18, 2.4, h * 0.055), 1.2, 1.2)
         painter.drawRoundedRect(QRectF(outer_rect.left() - 2.4, outer_rect.top() + h * 0.255, 2.4, h * 0.055), 1.2, 1.2)
-        # Right power button
         painter.drawRoundedRect(QRectF(outer_rect.right(), outer_rect.top() + h * 0.22, 2.4, h * 0.085), 1.2, 1.2)
 
-        # 2. Sleek top Dynamic Island / camera pill
+        # 2. Top-center Dynamic Island pill cutout
         pill_w = max(62.0, min(92.0, screen_rect.width() * 0.27))
         pill_h = max(16.0, min(22.0, pill_w * 0.25))
         pill_rect = QRectF(
@@ -657,7 +817,7 @@ class _PhoneCanvas(_DeviceDisplayCanvas):
         painter.setPen(QPen(QColor(148, 163, 184, 34), 0.8))
         painter.drawPath(pill_path)
 
-        # Tiny camera lens inside Dynamic Island (right side of pill)
+        # Camera lens inside the right side of the pill
         lens_cx = pill_rect.right() - pill_h * 0.52
         lens_cy = pill_rect.center().y()
         lens_r = pill_h * 0.24
@@ -670,12 +830,19 @@ class _PhoneCanvas(_DeviceDisplayCanvas):
 
 
 class BaseDeviceFrameWidget(QWidget):
-    """Complete device slot combining inline-editable header label + hardware frame."""
+    """Composite device slot pairing an ``EditableDeviceLabel`` above a painted device canvas."""
 
     pick_source_requested = Signal()
     title_changed = Signal(str)
 
     def __init__(self, default_title: str, canvas: _DeviceDisplayCanvas, parent: Optional[QWidget] = None) -> None:
+        """Assemble the header label and display canvas vertically.
+
+        Args:
+            default_title: Initial editable header text.
+            canvas: Concrete ``_DeviceDisplayCanvas`` implementation (laptop or phone).
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self._canvas = canvas
         self._header = EditableDeviceLabel(default_title, self)
@@ -691,44 +858,102 @@ class BaseDeviceFrameWidget(QWidget):
 
     @property
     def title(self) -> str:
+        """Return the current header label text.
+
+        Returns:
+            Current slot title string.
+        """
         return self._header.title
 
     def set_title(self, text: str) -> None:
+        """Set the header label text programmatically.
+
+        Args:
+            text: New label text.
+        """
         self._header.set_title(text)
 
     @property
     def source(self) -> Optional[SourceInfo]:
+        """Return the active ``SourceInfo`` bound to this device slot.
+
+        Returns:
+            Active ``SourceInfo`` or ``None``.
+        """
         return self._canvas.source
 
     @property
     def fit_mode(self) -> str:
+        """Return the active aspect scaling mode (``"cover"`` or ``"contain"``).
+
+        Returns:
+            Current fit mode string.
+        """
         return self._canvas.fit_mode
 
     def set_source(self, source: Optional[SourceInfo], notice: str = "") -> None:
+        """Bind or clear the capture source rendered inside this device frame.
+
+        Args:
+            source: Active ``SourceInfo``, or ``None`` to clear.
+            notice: Optional empty-state notice message.
+        """
         self._canvas.set_source(source, notice=notice)
 
     def set_frame(self, image: QImage) -> None:
+        """Forward a newly captured frame to the inner display canvas.
+
+        Args:
+            image: Live ``QImage`` frame.
+        """
         self._canvas.set_frame(image)
 
     def set_fit_mode(self, mode: str) -> None:
+        """Update the viewport aspect scaling mode.
+
+        Args:
+            mode: ``"cover"`` or ``"contain"``.
+        """
         self._canvas.set_fit_mode(mode)
 
     def set_paused(self, paused: bool) -> None:
+        """Toggle the paused overlay badge on the inner canvas.
+
+        Args:
+            paused: ``True`` if paused, ``False`` if live.
+        """
         self._canvas.set_paused(paused)
 
     def sizeHint(self) -> QSize:
+        """Return the preferred default size for Qt layout calculation.
+
+        Returns:
+            Suggested ``QSize(480, 640)``.
+        """
         return QSize(480, 640)
 
 
 class LaptopFrameWidget(BaseDeviceFrameWidget):
-    """Left/Center Ultrabook showcase slot."""
+    """Left/center Ultrabook showcase slot."""
 
     def __init__(self, default_title: str = "Desktop", parent: Optional[QWidget] = None) -> None:
+        """Initialize the laptop showcase slot.
+
+        Args:
+            default_title: Initial header label (defaults to ``"Desktop"``).
+            parent: Optional parent widget.
+        """
         super().__init__(default_title, _LaptopCanvas(), parent)
 
 
 class PhoneFrameWidget(BaseDeviceFrameWidget):
-    """Right Smartphone showcase slot."""
+    """Right smartphone showcase slot."""
 
     def __init__(self, default_title: str = "Mobile", parent: Optional[QWidget] = None) -> None:
+        """Initialize the smartphone showcase slot.
+
+        Args:
+            default_title: Initial header label (defaults to ``"Mobile"``).
+            parent: Optional parent widget.
+        """
         super().__init__(default_title, _PhoneCanvas(), parent)

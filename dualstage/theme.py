@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
 
 class Palette:
-    """Color palette for the Dark Obsidian Studio aesthetic."""
+    """Centralized color tokens for the Dark Obsidian Studio aesthetic."""
 
     # Studio background gradient
     BG_TOP = "#070B14"
@@ -17,10 +17,10 @@ class Palette:
     BG_SURFACE = "#0D1424"
     BG_ELEVATED = "#131C31"
 
-    # Ambient radial glows
-    GLOW_LAPTOP_PRIMARY = QColor(79, 70, 229, 42)   # Indigo
-    GLOW_LAPTOP_SECONDARY = QColor(6, 182, 212, 24) # Cyan
-    GLOW_PHONE_TEAL = QColor(20, 184, 166, 38)      # Teal
+    # Ambient radial glows painted behind each device chassis
+    GLOW_LAPTOP_PRIMARY = QColor(79, 70, 229, 42)    # Indigo
+    GLOW_LAPTOP_SECONDARY = QColor(6, 182, 212, 24)  # Cyan
+    GLOW_PHONE_TEAL = QColor(20, 184, 166, 38)       # Teal
 
     # Device titanium hardware palette
     BEZEL_TOP = "#2C3547"
@@ -33,12 +33,12 @@ class Palette:
     SCREEN_EMPTY_BOTTOM = "#080D18"
 
     # Accents & states
-    ACCENT_PRIMARY = "#6366F1"      # Indigo-500
-    ACCENT_CYAN = "#22D3EE"         # Cyan-400
-    ACCENT_TEAL = "#14B8A6"         # Teal-500
-    ACCENT_HOVER = "#818CF8"        # Indigo-400
-    LIVE_DOT = "#F43F5E"            # Studio broadcast rose-red
-    PAUSED_DOT = "#F59E0B"          # Warm amber
+    ACCENT_PRIMARY = "#6366F1"   # Indigo-500
+    ACCENT_CYAN = "#22D3EE"      # Cyan-400
+    ACCENT_TEAL = "#14B8A6"      # Teal-500
+    ACCENT_HOVER = "#818CF8"     # Indigo-400
+    LIVE_DOT = "#F43F5E"         # Studio broadcast rose-red
+    PAUSED_DOT = "#F59E0B"       # Warm amber
     SUCCESS = "#10B981"
 
     # Typography
@@ -55,7 +55,14 @@ class Palette:
 
 @lru_cache(maxsize=1)
 def resolve_ui_font_family() -> str:
-    """Pick and cache the cleanest installed modern sans-serif font on Windows."""
+    """Resolve and cache the best installed modern sans-serif font on Windows.
+
+    Memoized with ``lru_cache`` so repeated calls inside 45 FPS ``paintEvent``
+    handlers do not re-query the OS font database.
+
+    Returns:
+        The first matching font family name, falling back to ``"Segoe UI"``.
+    """
     available = set(QFontDatabase.families())
     preferred = [
         "Segoe UI Variable Display",
@@ -70,7 +77,21 @@ def resolve_ui_font_family() -> str:
     return "Segoe UI"
 
 
-def make_font(size_pt: int, weight: QFont.Weight = QFont.Weight.Normal, family: str | None = None) -> QFont:
+def make_font(
+    size_pt: int,
+    weight: QFont.Weight = QFont.Weight.Normal,
+    family: str | None = None,
+) -> QFont:
+    """Create an anti-aliased ``QFont`` configured for the application UI.
+
+    Args:
+        size_pt: Point size of the font.
+        weight: Qt font weight (e.g. ``Normal``, ``Medium``, ``DemiBold``, ``Bold``).
+        family: Optional explicit font family; defaults to ``resolve_ui_font_family()``.
+
+    Returns:
+        Configured ``QFont`` instance with ``PreferAntialias`` enabled.
+    """
     font = QFont(family or resolve_ui_font_family(), size_pt)
     font.setWeight(weight)
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -83,7 +104,17 @@ def apply_soft_shadow(
     y_offset: int = 12,
     alpha: int = 150,
 ) -> QGraphicsDropShadowEffect:
-    """Attach a smooth studio drop shadow to a floating widget or dialog."""
+    """Attach a smooth dark drop shadow to a floating widget or modal dialog.
+
+    Args:
+        widget: Target widget to receive the graphics effect.
+        blur_radius: Shadow blur radius in logical pixels.
+        y_offset: Vertical shadow offset in logical pixels.
+        alpha: Shadow opacity (0–255).
+
+    Returns:
+        The installed ``QGraphicsDropShadowEffect`` instance.
+    """
     shadow = QGraphicsDropShadowEffect(widget)
     shadow.setBlurRadius(blur_radius)
     shadow.setOffset(0, y_offset)
@@ -93,7 +124,14 @@ def apply_soft_shadow(
 
 
 def build_app_stylesheet(font_family: str) -> str:
-    """Global QSS stylesheet for buttons, scrollbars, inputs, sliders, and glass cards."""
+    """Build the global Qt stylesheet (QSS) for tooltips, scrollbars, and sliders.
+
+    Args:
+        font_family: Resolved UI font family name to embed in the root ``QWidget`` rule.
+
+    Returns:
+        Complete QSS string ready to pass to ``QApplication.setStyleSheet()``.
+    """
     return f"""
     QWidget {{
         font-family: "{font_family}", "Segoe UI", sans-serif;
