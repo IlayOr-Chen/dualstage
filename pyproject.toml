@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dualstage"
+version = "1.0.0"
+description = "Windows desktop app for side-by-side live display of laptop and mobile screens in frameless device mockups."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Ilay Or-Chen" }]
+dependencies = [
+    "PySide6>=6.7.0",
+    "mss>=9.0.1",
+    "pywin32>=306",
+    "numpy>=1.26.0",
+]
+
+[project.scripts]
+dualstage = "dualstage.app:main"
+
+[tool.setuptools.packages.find]
+include = ["dualstage*"]

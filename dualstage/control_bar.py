@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from capture_engine import CropMargins
-from theme import Palette, apply_soft_shadow, make_font
+from .capture_engine import CropMargins
+from .theme import Palette, apply_soft_shadow, make_font
 
 
 @dataclass
@@ -74,7 +74,7 @@ class ConfigStore:
     """Simple JSON persistence for custom labels, Clean Mode presets, and fit modes."""
 
     def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = path or (Path(__file__).resolve().parent / "config.json")
+        self.path = path or (Path(__file__).resolve().parent.parent / "config.json")
 
     def load(self) -> dict[str, DeviceProfile]:
         profiles = {

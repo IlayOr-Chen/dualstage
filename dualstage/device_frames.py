@@ -34,8 +34,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from capture_engine import SourceInfo
-from theme import Palette, make_font
+from .capture_engine import SourceInfo
+from .theme import Palette, make_font
 
 
 class EditableDeviceLabel(QWidget):

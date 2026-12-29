@@ -25,8 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from capture_engine import SourceInfo, ThumbnailLoaderWorker
-from theme import Palette, apply_soft_shadow, make_font
+from .capture_engine import SourceInfo, ThumbnailLoaderWorker
+from .theme import Palette, apply_soft_shadow, make_font
 
 
 class _ThumbnailViewport(QWidget):
