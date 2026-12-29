@@ -47,10 +47,18 @@ class LiveStatusBadge(QWidget):
     def set_paused(self, paused: bool) -> None:
         self._paused = paused
         self._label.setText("PAUSED" if paused else "LIVE")
+        if paused:
+            self._timer.stop()
+            self._phase = 0.0
+        else:
+            self._timer.start()
         self.adjustSize()
         self.update()
 
     def _tick(self) -> None:
+        win = self.window()
+        if not self.isVisible() or (win is not None and win.isMinimized()):
+            return
         self._phase = (self._phase + 0.14) % math.tau
         self.update()
 
@@ -388,6 +396,10 @@ class DualStageWindow(QWidget):
 
 
 def main() -> int:
+    if sys.platform != "win32":
+        print("DualStage requires Windows (Win32 DWM/GDI capture APIs).", file=sys.stderr)
+        return 1
+
     app = QApplication(sys.argv)
     app.setApplicationName("DualStage")
     app.setOrganizationName("DualStage")

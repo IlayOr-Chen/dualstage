@@ -399,8 +399,8 @@ def capture_window_frame(
             bh = bmp_info["bmHeight"]
             if bw > 0 and bh > 0 and len(bmp_bytes) == bw * bh * 4:
                 arr = np.frombuffer(bmp_bytes, dtype=np.uint8).reshape((bh, bw, 4))
-                # Detect completely blank black frame and try mss screen-region fallback
-                if not arr[:, :, :3].any() and sct is not None:
+                # Fast strided check for blank black frames before falling back to mss region capture
+                if sct is not None and not arr[::16, ::16, :3].any():
                     arr = None
     except Exception:
         arr = None
@@ -498,28 +498,28 @@ class ThumbnailLoaderWorker(QThread):
     def __init__(self, exclude_pid: Optional[int] = None, parent=None) -> None:
         super().__init__(parent)
         self._exclude_pid = exclude_pid if exclude_pid is not None else os.getpid()
-        self._cancel = False
+        self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
-        self._cancel = True
+        self._cancel_event.set()
 
     def run(self) -> None:
         monitors, windows = enumerate_sources(exclude_pid=self._exclude_pid)
-        if self._cancel:
+        if self._cancel_event.is_set():
             return
         self.sources_enumerated.emit(monitors, windows)
 
         with _create_mss() as sct:
             for src in monitors + windows:
-                if self._cancel:
+                if self._cancel_event.is_set():
                     return
                 thumb = capture_source_thumbnail(src, sct=sct)
-                if self._cancel:
+                if self._cancel_event.is_set():
                     return
                 if thumb is not None and not thumb.isNull():
                     self.thumbnail_ready.emit(src.source_id, thumb)
 
-        if not self._cancel:
+        if not self._cancel_event.is_set():
             self.finished_all.emit()
 
 
@@ -540,9 +540,9 @@ class CaptureWorker(QThread):
         self.source = source
         self._target_fps = max(10, min(60, target_fps))
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._crop = crop or CropMargins()
         self._paused = False
-        self._running = True
 
     def set_crop(self, crop: CropMargins) -> None:
         with self._lock:
@@ -557,8 +557,7 @@ class CaptureWorker(QThread):
             return self._paused
 
     def stop(self) -> None:
-        with self._lock:
-            self._running = False
+        self._stop_event.set()
         if self.isRunning():
             self.wait(1500)
 
@@ -567,15 +566,13 @@ class CaptureWorker(QThread):
         consecutive_failures = 0
 
         with _create_mss() as sct:
-            while True:
+            while not self._stop_event.is_set():
                 with self._lock:
-                    if not self._running:
-                        break
                     paused = self._paused
                     crop = self._crop
 
                 if paused:
-                    time.sleep(0.05)
+                    self._stop_event.wait(0.05)
                     continue
 
                 t0 = time.perf_counter()
@@ -592,9 +589,12 @@ class CaptureWorker(QThread):
                         break
                     if win32gui.IsIconic(hwnd):
                         # Hold last frame cleanly while minimized
-                        time.sleep(0.12)
+                        self._stop_event.wait(0.12)
                         continue
                     frame = capture_window_frame(hwnd, crop=crop, sct=sct)
+
+                if self._stop_event.is_set():
+                    break
 
                 if frame is not None and not frame.isNull():
                     consecutive_failures = 0
@@ -608,4 +608,4 @@ class CaptureWorker(QThread):
                 elapsed = time.perf_counter() - t0
                 remaining = frame_interval - elapsed
                 if remaining > 0.001:
-                    time.sleep(remaining)
+                    self._stop_event.wait(remaining)
